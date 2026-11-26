@@ -3582,6 +3582,8 @@ export class ProxyServer {
     try {
       const rewrittenUrl = new URL(String(value), currentUrl);
       this._assertSupportedOutboundUrl(rewrittenUrl, 'rewrite URL');
+      // Fragments are client-side identifiers, never part of an HTTP target.
+      rewrittenUrl.hash = '';
       return rewrittenUrl;
     } catch {
       return null;
