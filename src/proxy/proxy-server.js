@@ -3812,8 +3812,10 @@ export class ProxyServer {
     if (hasEncoding && decoded === original) return { body: original, changed: false };
     if (mode === 'json-merge') {
       try {
+        const additionsBody = mockBodyToBuffer(fixedBody);
+        if (!isUtf8(decoded) || !isUtf8(additionsBody)) return { body: original, changed: false };
         const current = JSON.parse(decoded.toString('utf8'));
-        const additions = JSON.parse(mockBodyToBuffer(fixedBody).toString('utf8'));
+        const additions = JSON.parse(additionsBody.toString('utf8'));
         if (!current || typeof current !== 'object' || Array.isArray(current)
           || !additions || typeof additions !== 'object' || Array.isArray(additions)) {
           return { body: original, changed: false };

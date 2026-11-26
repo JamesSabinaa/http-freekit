@@ -231,9 +231,12 @@ test('Buffer JSON merge bodies retain their accepted behavior after a JSON rule 
   const response = await send(Buffer.from('{"original":true}'));
   assert.deepEqual(JSON.parse(received[0].body), { original: true, request: true });
   assert.deepEqual(JSON.parse(response.body), { original: true, request: true, response: true });
-  for (const invalid of ['[]', 'null', 'invalid']) {
-    const malformed = structuredClone(persisted);
-    malformed.action.body = Buffer.from(invalid).toJSON();
-    assert.match(validateMockRule(malformed), /JSON/);
+  const invalidUtf8 = Buffer.concat([Buffer.from('{"value":"'), Buffer.from([0xff]), Buffer.from('"}')]);
+  for (const invalid of [Buffer.from('[]'), Buffer.from('null'), Buffer.from('invalid'), invalidUtf8]) {
+    for (const property of ['body', 'resBody']) for (const value of [invalid, invalid.toJSON()]) {
+      const malformed = structuredClone(persisted);
+      malformed.action[property] = value;
+      assert.match(validateMockRule(malformed), /JSON/);
+    }
   }
 });

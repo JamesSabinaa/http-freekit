@@ -1,4 +1,5 @@
 import { validateHeaderName, validateHeaderValue } from 'node:http';
+import { isUtf8 } from 'node:buffer';
 import { isSerializedMockBody, mockBodyToBuffer } from './mock-rule-body.js';
 
 const MOCK_MATCHER_TYPES = new Set([
@@ -142,7 +143,9 @@ function validateJsonMergeBody(value, label) {
   }
   let parsed;
   try {
-    parsed = JSON.parse(mockBodyToBuffer(value).toString('utf8'));
+    const bytes = mockBodyToBuffer(value);
+    if (!isUtf8(bytes)) return `${label} must contain valid JSON encoded as UTF-8`;
+    parsed = JSON.parse(bytes.toString('utf8'));
   } catch {
     return `${label} must contain valid JSON`;
   }
