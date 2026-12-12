@@ -22,7 +22,7 @@ import {
 } from 'read-tls-client-hello';
 import {
   impersonateFromClientHello,
-  isSupported as isTlsImpersonationSupported
+  isSupported as nativeTlsSupported
 } from 'tls-impersonate';
 import { Duplex, Transform } from 'stream';
 import { pipeline } from 'stream/promises';
@@ -85,6 +85,11 @@ const RETRYABLE_UPSTREAM_ERROR_CODES = new Set([
   'EAI_AGAIN'
 ]);
 const MAX_CAPTURED_CLIENT_HELLO_BYTES = 64 * 1024;
+// Windows can report native support before resolving GetSSLCtx. Calling
+// the missing export terminates the process on early Node 25 releases.
+const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
+const canMirrorTls = (nodeMajor >= 26 || (nodeMajor === 25 && nodeMinor >= 9) ||
+  (nodeMajor === 24 && nodeMinor >= 15)) && nativeTlsSupported();
 const MAX_H2_FAILURE_COOLDOWNS = 128;
 const CLIENT_HELLO_TLS_FINGERPRINT_MODES = new Set(['passthrough', 'legacy-passthrough']);
 const STREAMING_UPLOAD_FAILURE_GRACE_MS = 100;
@@ -615,7 +620,9 @@ export class ProxyServer {
     const code = this._getUpstreamErrorCode(err);
     const message = String(err?.message || '');
     if (code === 'EAI_AGAIN' || code === 'ENOTFOUND') return 'dns';
-    if (/before secure tls connection|tls|ssl|handshake/i.test(message)) return 'tls-handshake';
+    if (/^ERR_(SSL|TLS)_/.test(code) || /\b(?:tls|ssl|openssl|handshake)\b/i.test(message)) {
+      return 'tls-handshake';
+    }
     if (code === 'ETIMEDOUT' || /timeout/i.test(message)) return 'timeout';
     if (code && RETRYABLE_UPSTREAM_ERROR_CODES.has(code)) return 'connect';
     return 'upstream';
@@ -661,6 +668,14 @@ export class ProxyServer {
 
   _configureUpstreamRequest(req) {
     let connectTimer = null;
+    let tlsEstablished = false;
+    // TLS 1.3 tickets and alerts can arrive after HTTP data has been sent.
+    // Record this before the request's retry and capture handlers run.
+    req.prependOnceListener('error', error => {
+      if (tlsEstablished && !error.upstreamPhase && /^ERR_(SSL|TLS)_/.test(this._getUpstreamErrorCode(error))) {
+        error.upstreamPhase = 'tls-post-handshake';
+      }
+    });
     const clearConnectTimer = () => {
       if (!connectTimer) return;
       clearTimeout(connectTimer);
@@ -682,6 +697,10 @@ export class ProxyServer {
     req.once('error', clearConnectTimer);
     req.once('close', clearConnectTimer);
     req.once('socket', (socket) => {
+      if (socket.encrypted) {
+        tlsEstablished = socket.secureConnecting === false;
+        if (!tlsEstablished) socket.once('secureConnect', () => { tlsEstablished = true; });
+      }
       const connected = socket.encrypted ? !socket.secureConnecting : !socket.connecting;
       if (connected) {
         clearConnectTimer();
@@ -3411,7 +3430,7 @@ export class ProxyServer {
 
   getTlsFingerprintFidelity() {
     return {
-      clientHelloMirroringSupported: isTlsImpersonationSupported(),
+      clientHelloMirroringSupported: canMirrorTls,
       byteExactClientHello: false,
       runtime: {
         node: process.versions.node,
@@ -9302,7 +9321,14 @@ export class ProxyServer {
       const sigalgs = getExtensionData(clientHello, 'signature_algorithms')?.algorithms || [];
       const pointFormats = getExtensionData(clientHello, 'ec_point_formats')?.formats || [];
       const alpn = getExtensionData(clientHello, 'alpn')?.protocols || [];
+      // Include negotiated preferences used by tls-impersonate 0.2, without
+      // retaining per-connection key material or session tickets.
       return JSON.stringify([
+        clientHello.version ?? clientHello.tlsVersion,
+        getExtensionData(clientHello, 'supported_versions')?.versions,
+        getExtensionData(clientHello, 'key_share')?.entries?.map(entry => entry.group),
+        getExtensionData(clientHello, 'compress_certificate')?.algorithms,
+        getExtensionData(clientHello, 'record_size_limit')?.recordSizeLimit,
         clientHello.cipherSuites,
         clientHello.extensions.map(extension => extension.id),
         groups,
@@ -9365,12 +9391,12 @@ export class ProxyServer {
       .map(c => ProxyServer._CIPHER_MAP[c])
       .filter(Boolean);
 
-    const groups = parsed.groups
+    const groups = (parsed.groups ?? parsed.extensions?.find(ext => ext.id === 10)?.data?.groups ?? [])
       .filter(g => !isGrease(g))
       .map(g => ProxyServer._GROUP_MAP[g])
       .filter(Boolean);
 
-    const sigalgs = parsed.sigalgs
+    const sigalgs = (parsed.sigalgs ?? parsed.extensions?.find(ext => ext.id === 13)?.data?.algorithms ?? [])
       .filter(s => !isGrease(s))
       .map(s => ProxyServer._SIGALG_MAP[s])
       .filter(Boolean);
@@ -9707,7 +9733,7 @@ export class ProxyServer {
     if (this.tlsFingerprint === 'passthrough' && clientHelloTls) {
       const hasCompleteHello = Array.isArray(clientHelloTls.cipherSuites) &&
         Array.isArray(clientHelloTls.extensions);
-      if (hasCompleteHello && isTlsImpersonationSupported()) {
+      if (hasCompleteHello && canMirrorTls) {
         let helloCache = this._tlsImpersonationCache.get(clientHelloTls);
         if (!helloCache) {
           helloCache = new Map();
@@ -9762,11 +9788,11 @@ export class ProxyServer {
           return { ...impersonated, agent: this._getFingerprintAgent('direct', clientHelloTls) };
         }
       } else if (hasCompleteHello &&
-          !isTlsImpersonationSupported() &&
+          !canMirrorTls &&
           !this._tlsImpersonationWarnings.has('unsupported-runtime')) {
         this._tlsImpersonationWarnings.add('unsupported-runtime');
         console.warn(
-          '[Proxy] TLS fingerprint mirroring requires standalone Node.js 24.15 or newer; ' +
+          '[Proxy] Native TLS mirroring is unavailable on this runtime; ' +
           'falling back to the closest OpenSSL profile.'
         );
       }

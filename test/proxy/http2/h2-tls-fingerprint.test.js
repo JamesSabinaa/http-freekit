@@ -71,6 +71,32 @@ test('passthrough H2 sessions use and cache by captured ClientHello parameters',
   assert.equal(connections[1].options.ciphers, firefoxLike.ciphers);
 });
 
+test('connection pools separate distinct TLS preferences but reuse equivalent key shares', t => {
+  const proxy = new ProxyServer(null);
+  t.after(() => proxy._destroyUpstreamAgent());
+  const hello = {
+    version: 771,
+    cipherSuites: [0x1301, 0xc02f],
+    extensions: [
+      { id: 43, data: { versions: [772, 771] } },
+      { id: 51, data: { entries: [{ group: 29, keyExchangeLength: 32 }] } },
+      { id: 27, data: { algorithms: [2] } },
+      { id: 28, data: { recordSizeLimit: 16385 } }
+    ]
+  };
+  const agent = proxy._getFingerprintAgent('direct', hello);
+  for (const [index, data] of [
+    { versions: [771] }, { entries: [{ group: 23 }] }, { algorithms: [1] }, { recordSizeLimit: 4096 }
+  ].entries()) {
+    const other = structuredClone(hello);
+    other.extensions[index].data = data;
+    assert.notEqual(proxy._getFingerprintAgent('direct', other), agent);
+  }
+  const equivalent = structuredClone(hello);
+  equivalent.extensions[1].data.entries[0].keyExchangeLength = 33;
+  assert.equal(proxy._getFingerprintAgent('direct', equivalent), agent);
+});
+
 test('passthrough H2 TLS options retain the captured ordered ALPN fallback', () => {
   const proxy = new ProxyServer(null);
   proxy.setTlsFingerprint('passthrough');

@@ -1,109 +1,57 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
-import https from 'node:https';
-import os from 'node:os';
-import path from 'node:path';
+import { registerHooks } from 'node:module';
 import test from 'node:test';
-import tls from 'node:tls';
-import { trackClientHellos } from 'read-tls-client-hello';
-import { isSupported } from 'tls-impersonate';
-import { addCustomExtension, constants } from 'tls-impersonate/dist/native.js';
-import { CertificateAuthority } from '../../../src/proxy/certificate-authority.js';
-import { ProxyServer } from '../../../src/proxy/proxy-server.js';
+import { constants } from 'tls-impersonate/dist/native.js';
 
-test('mirrored GREASE extensions tolerate matching TLS 1.3 session ticket extensions', {
-  timeout: 15000
-}, async t => {
-  if (!isSupported()) return t.skip('native TLS mirroring requires a supported runtime');
-
-  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'freekit-grease-ticket-'));
-  const ca = new CertificateAuthority(dataDir);
-  await ca.initialize();
-  const certificate = await ca.generateCertForHost('localhost');
-  const greaseIds = [0x1a1a, 0xcaca];
-  const receivedHellos = [];
-  const serverTls = {
-    key: certificate.key,
-    cert: certificate.cert,
-    minVersion: 'TLSv1.3',
-    maxVersion: 'TLSv1.3'
-  };
-  const serverContext = tls.createSecureContext(serverTls);
-  // Force the random collision observed in Google's NewSessionTicket messages.
-  // These are server-initiated advertisements, not negotiated capabilities.
-  for (const id of greaseIds) {
-    addCustomExtension(serverContext, {
-      extensionType: id,
-      context: constants.SSL_EXT_CLIENT_HELLO | constants.SSL_EXT_TLS1_3_NEW_SESSION_TICKET,
-      data: Buffer.alloc(0)
-    });
-  }
-  const server = https.createServer({
-    ...serverTls,
-    SNICallback: (_servername, callback) => callback(null, serverContext)
-  }, (request, response) => {
-    receivedHellos.push(request.socket.tlsClientHello);
-    response.end('grease-ticket-ok');
+test('mirrored GREASE extensions allow server-initiated TLS 1.3 messages', async t => {
+  // The native add callback only emits ClientHello extensions, even on a
+  // test server. Observe the actual OpenSSL registrations on the client.
+  const entry = import.meta.resolve('tls-impersonate');
+  const native = new URL('./native.js', entry).href;
+  const observer = 'data:text/javascript,' + encodeURIComponent(`
+    export * from '${native}';
+    import { addCustomExtension as register } from '${native}';
+    export const registrations = [];
+    export function addCustomExtension(ctx, options) {
+      register(ctx, options);
+      registrations.push(options);
+    }
+  `);
+  const hooks = registerHooks({
+    resolve(id, context, next) {
+      if (context.parentURL === entry && id === './native.js') {
+        return { url: observer, shortCircuit: true };
+      }
+      return next(id, context);
+    }
   });
-  trackClientHellos(server);
+  t.after(() => hooks.deregister());
+  const { ProxyServer } = await import('../../../src/proxy/proxy-server.js');
+  const { registrations } = await import(observer);
   const proxy = new ProxyServer(null);
-  proxy.setTrustedCAs([ca.caCertPath]);
-  t.after(async () => {
-    proxy._destroyUpstreamAgent();
-    server.closeAllConnections();
-    await new Promise(resolve => server.close(resolve));
-    await rm(dataDir, { recursive: true, force: true });
-  });
-  server.listen(0, 'localhost');
-  await once(server, 'listening');
-
-  const hello = {
-    tlsVersion: 0x0303,
+  if (!proxy.getTlsFingerprintFidelity().clientHelloMirroringSupported) {
+    return t.skip('native TLS mirroring requires a supported runtime');
+  }
+  t.after(() => proxy._destroyUpstreamAgent());
+  const greaseIds = [0x1a1a, 0xcaca];
+  const options = proxy._getUpstreamTlsOptions('localhost', {
+    version: 0x0303,
     cipherSuites: [0x1301, 0xc02f],
     extensions: [
-      { id: greaseIds[0], data: null },
-      { id: 0, data: { serverName: 'localhost' } },
+      { id: greaseIds[0] },
       { id: 10, data: { groups: [29, 23] } },
-      { id: 11, data: { formats: [0] } },
       { id: 13, data: { algorithms: [0x0403, 0x0804] } },
-      { id: 16, data: { protocols: ['http/1.1'] } },
-      { id: 35, data: { ticketLength: 0 } },
       { id: 43, data: { versions: [0x0304, 0x0303] } },
-      { id: 45, data: { modes: [1] } },
-      { id: 51, data: { entries: [{ group: 29, keyExchangeLength: 32 }] } },
-      { id: greaseIds[1], data: null }
+      { id: greaseIds[1] }
     ]
-  };
-  const options = proxy._getUpstreamTlsOptions(
-    'localhost', hello, ['http/1.1']
-  );
-  assert.ok(options.secureContext, 'exercise native mirroring rather than its fallback');
-  // Reuse the mirrored context as real intercepted requests do.
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const body = await new Promise((resolve, reject) => {
-      const request = https.get({
-        ...options,
-        hostname: 'localhost',
-        port: server.address().port,
-        headers: { connection: 'close' }
-      }, response => {
-        assert.equal(response.statusCode, 200);
-        assert.equal(response.socket.getProtocol(), 'TLSv1.3');
-        let body = '';
-        response.on('data', chunk => { body += chunk; });
-        response.once('error', reject);
-        response.once('end', () => resolve(body));
-      });
-      request.once('error', reject);
-    });
-    assert.equal(body, 'grease-ticket-ok');
-  }
-  assert.equal(receivedHellos.length, 2);
-  for (const receivedHello of receivedHellos) {
-    for (const id of greaseIds) {
-      assert.ok(receivedHello.extensions.some(extension => extension.id === id),
-        `GREASE extension 0x${id.toString(16)} must remain in the upstream ClientHello`);
+  });
+  assert.ok(options.secureContext);
+  for (const id of greaseIds) {
+    const registration = registrations.find(item => item.extensionType === id);
+    assert.ok(registration);
+    for (const flag of ['SSL_EXT_CLIENT_HELLO', 'SSL_EXT_TLS1_3_NEW_SESSION_TICKET',
+      'SSL_EXT_TLS1_3_CERTIFICATE_REQUEST']) {
+      assert.ok(registration.context & constants[flag], `Missing ${flag} for GREASE ${id}`);
     }
   }
 });

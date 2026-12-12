@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import { setImmediate as waitForImmediate } from 'node:timers/promises';
 import test from 'node:test';
@@ -136,6 +137,23 @@ test('classifies pre-TLS disconnects as retryable and records their phase', () =
   assert.equal(proxy._isRetryableUpstreamError(err), true);
   assert.equal(proxy._getUpstreamErrorCode(err), 'ECONNRESET');
   assert.equal(proxy._getUpstreamErrorPhase(err), 'tls-handshake');
+});
+
+test('TLS errors distinguish handshake failures from alerts on established sockets', () => {
+  const proxy = new ProxyServer(null, { upstreamConnectTimeoutMs: 0, upstreamIdleTimeoutMs: 0 });
+  for (const stage of ['connecting', 'connected', 'reused']) {
+    const request = new EventEmitter();
+    const socket = Object.assign(new EventEmitter(), { encrypted: true, secureConnecting: stage !== 'reused' });
+    let phase;
+    request.once('error', error => { phase = proxy._getUpstreamErrorPhase(error); });
+    proxy._configureUpstreamRequest(request);
+    request.emit('socket', socket);
+    if (stage === 'connected') socket.emit('secureConnect');
+    const error = Object.assign(new Error('bad extension'), { code: 'ERR_SSL_BAD_EXTENSION' });
+    request.emit('error', error);
+    assert.equal(phase, stage === 'connecting' ? 'tls-handshake' : 'tls-post-handshake');
+    assert.equal(proxy._isRetryableUpstreamError(error), false);
+  }
 });
 
 test('captures Chromium background traffic unless Safe Font filtering is enabled', () => {

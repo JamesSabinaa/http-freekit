@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isSupported } from 'tls-impersonate';
 import { ProxyServer } from '../../../src/proxy/proxy-server.js';
 
 function hello(extraExtension = null) {
@@ -20,11 +19,18 @@ function hello(extraExtension = null) {
 }
 
 test('TLS fidelity limits are reported once across destinations while new limits stay visible', t => {
-  if (!isSupported()) return t.skip('native TLS mirroring requires a supported runtime');
   const proxy = new ProxyServer(null);
   t.after(() => proxy._destroyUpstreamAgent());
   const warnings = t.mock.method(console, 'warn', () => {});
   const first = proxy._getUpstreamTlsOptions('first.example.test', hello(), ['http/1.1']);
+  if (!proxy.getTlsFingerprintFidelity().clientHelloMirroringSupported) {
+    assert.equal(first.secureContext, undefined);
+    assert.equal(first.rejectUnauthorized, true);
+    proxy._getUpstreamTlsOptions('second.example.test', hello(), ['http/1.1']);
+    assert.equal(warnings.mock.callCount(), 1);
+    assert.match(warnings.mock.calls[0].arguments[0], /falling back/);
+    return;
+  }
   assert.ok(first.secureContext, 'native mirroring must succeed for this test');
   assert.equal(warnings.mock.callCount(), 1);
   assert.match(warnings.mock.calls[0].arguments[0], /extension 0xff02/);

@@ -7,7 +7,6 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { isSupported as isTlsImpersonationSupported } from 'tls-impersonate';
 import { CertificateAuthority } from '../../../src/proxy/certificate-authority.js';
 import { ProxyServer } from '../../../src/proxy/proxy-server.js';
 
@@ -74,8 +73,10 @@ function evict(proxy) {
 }
 
 test('cached TLS contexts reacquire a tracked agent after pool eviction', { timeout: 15000 }, async t => {
-  if (!isTlsImpersonationSupported()) return t.skip('native TLS mirroring requires a supported runtime');
   const { origin, proxy, port } = await setup(t);
+  if (!proxy.getTlsFingerprintFidelity().clientHelloMirroringSupported) {
+    return t.skip('native TLS mirroring requires a supported runtime');
+  }
   const hello = {
     tlsVersion: 0x0303,
     cipherSuites: [0x1301, 0xc02f],
