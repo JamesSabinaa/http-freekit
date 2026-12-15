@@ -4412,19 +4412,17 @@ export class ProxyServer {
     const startTime = Date.now();
     const requestId = uuidv4();
     const trafficLifecycleId = uuidv4();
-    let targetUrl;
-    try {
-      targetUrl = new URL(req.url);
-    } catch {
-      if (!context.hostname) {
-        socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
-        return;
-      }
+    let targetUrl = URL.parse(req.url);
+    if (!targetUrl && context.hostname) {
       const urlHostname = net.isIP(context.hostname) === 6
         ? `[${context.hostname}]`
         : context.hostname;
       const authority = `${urlHostname}${context.targetPort && context.targetPort !== 443 ? `:${context.targetPort}` : ''}`;
-      targetUrl = new URL(req.url, `https://${authority}`);
+      targetUrl = URL.parse(req.url, `https://${authority}`);
+    }
+    if (!targetUrl) {
+      socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
     }
     if (!SUPPORTED_UPGRADE_PROTOCOLS.has(targetUrl.protocol)) {
       const message = `Unsupported upgrade URL protocol: ${targetUrl.protocol}`;

@@ -61,29 +61,40 @@ test(`secure WebSocket upgrades traverse TLS interception in ${http2Mode} mode`,
     await rm(dataDir, { recursive: true, force: true });
   });
 
-  const tunnel = net.connect(proxy.server.address().port, '127.0.0.1');
-  await once(tunnel, 'connect');
-  tunnel.write(
-    `CONNECT 127.0.0.1:${originPort} HTTP/1.1\r\n` +
-    `Host: 127.0.0.1:${originPort}\r\n\r\n`
-  );
-  const connectResponse = await readHeaders(tunnel);
-  assert.match(connectResponse.toString('latin1'), /^HTTP\/1\.1 200 /);
+  async function sendUpgrade(target) {
+    const tunnel = net.connect(proxy.server.address().port, '127.0.0.1');
+    await once(tunnel, 'connect');
+    tunnel.write(
+      `CONNECT 127.0.0.1:${originPort} HTTP/1.1\r\n` +
+      `Host: 127.0.0.1:${originPort}\r\n\r\n`
+    );
+    const connectResponse = await readHeaders(tunnel);
+    assert.match(connectResponse.toString('latin1'), /^HTTP\/1\.1 200 /);
 
-  const secureSocket = tls.connect({
-    socket: tunnel,
-    ALPNProtocols: ['http/1.1'],
-    rejectUnauthorized: false
-  });
-  await once(secureSocket, 'secureConnect');
-  secureSocket.write(
-    'GET /socket HTTP/1.1\r\n' +
-    `Host: 127.0.0.1:${originPort}\r\n` +
-    'Connection: Upgrade\r\n' +
-    'Upgrade: websocket\r\n' +
-    'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' +
-    'Sec-WebSocket-Version: 13\r\n\r\n'
-  );
+    const secureSocket = tls.connect({
+      socket: tunnel,
+      ALPNProtocols: ['http/1.1'],
+      rejectUnauthorized: false
+    });
+    await once(secureSocket, 'secureConnect');
+    secureSocket.write(
+      `GET ${target} HTTP/1.1\r\n` +
+      `Host: 127.0.0.1:${originPort}\r\n` +
+      'Connection: Upgrade\r\n' +
+      'Upgrade: websocket\r\n' +
+      'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' +
+      'Sec-WebSocket-Version: 13\r\n\r\n'
+    );
+    return secureSocket;
+  }
+
+  const invalidSocket = await sendUpgrade('http://[');
+  const rejected = await readHeaders(invalidSocket);
+  assert.match(rejected.toString('latin1'), /^HTTP\/1\.1 400 Bad Request/);
+  await once(invalidSocket, 'close');
+  assert.equal(originUpgrades, 0);
+
+  const secureSocket = await sendUpgrade('/socket');
   const upgradeResponse = await readHeaders(secureSocket);
   assert.match(upgradeResponse.toString('latin1'), /^HTTP\/1\.1 101 Switching Protocols/);
   assert.equal(originUpgrades, 1);

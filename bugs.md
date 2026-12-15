@@ -2,7 +2,7 @@
 
 Audit baseline: `5f10ce5`. Findings describe the current implementation; this audit does not apply fixes. Similar findings are grouped, with related triggers documented together. Review focuses on functional behavior; already-confirmed findings are retained even if they also have security implications.
 
-Findings: **31 groups — 1 High, 22 Medium, 8 Low**.
+Open findings: **30 groups — 0 High, 22 Medium, 8 Low**.
 
 ## Audit progress
 
@@ -45,15 +45,6 @@ Every pass includes the same source inventory: **16 proxy modules; 8 UI JavaScri
 - Full `npm test` completed successfully on the bundled Node.js 26.7.0 runtime: **3,206 tests, 3,201 passed, 0 failed, 5 skipped**, in approximately 614 seconds. Skips require Go, PHP, or Java/JDK tools unavailable on this host.
 - Syntax checks passed for all **89** tracked application/build JavaScript and CommonJS files. All **131** literal relative imports resolved; all **13** preload invocation channels had matching main-process handlers. Package/lock root dependencies and packaged PNG/ICO dimensions were consistent.
 - Focused probes described below exercise gaps not covered by the passing regression suite. Existing tests passing does not invalidate these reproductions.
-
-## BUG-001 — A malformed WebSocket upgrade target terminates the server
-
-- **Severity:** High.
-- **Location:** `src/proxy/proxy-server.js:4427` (`_handleHttpUpgrade` at `cc004c7`).
-- **Trigger:** Send an HTTP/1 WebSocket upgrade through an intercepted HTTPS connection with request target `http://[` (for example, `GET http://[ HTTP/1.1`, a valid Host header, `Connection: Upgrade`, and `Upgrade: websocket`).
-- **Actual:** The initial URL parser throws, then the catch block invokes a second `new URL(...)` without guarding its failure. The exception escapes the upgrade event listener and terminates the process with `ERR_INVALID_URL`, disconnecting unrelated sessions.
-- **Expected:** Reject the malformed target on that connection and keep the proxy running.
-- **Evidence:** An isolated probe using Node's HTTP parser and the actual upgrade handler reproduced the uncaught exception at line 4401 of the audit baseline.
 
 ## BUG-002 — Multiline syntax highlighting corrupts fallback body rows
 
