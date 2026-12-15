@@ -117,6 +117,34 @@ export class InterceptorManager {
       else this._publishStatus(event);
     };
     this.interceptors.set(interceptor.id, interceptor);
+    // Recovered apps have an ownership journal but no child handle to report exit.
+    if ((interceptor instanceof ElectronInterceptor || interceptor instanceof ExistingBrowserInterceptor)
+        && interceptor.ownership && !interceptor.process) {
+      this._monitorRecoveredProcess(interceptor);
+    }
+  }
+
+  _monitorRecoveredProcess(interceptor) {
+    const ownership = interceptor.ownership;
+    this.recoveryMonitors ||= new Set();
+    let checking = false;
+    const timer = setInterval(async () => {
+      if (checking || this.operationsInProgress?.has(interceptor.id)) return;
+      checking = true;
+      try {
+        if (!this.closing && interceptor.ownership === ownership) await interceptor.isActive();
+      } catch (error) {
+        console.warn(`[Interceptor] Could not check recovered ${interceptor.name}: ${error.message}`);
+      } finally {
+        checking = false;
+        if (this.closing || interceptor.ownership !== ownership) {
+          clearInterval(timer);
+          this.recoveryMonitors.delete(timer);
+        }
+      }
+    }, 1500);
+    timer.unref?.();
+    this.recoveryMonitors.add(timer);
   }
 
   async initialize() {
@@ -224,6 +252,8 @@ export class InterceptorManager {
 
   beginShutdown() {
     this.closing = true;
+    for (const timer of this.recoveryMonitors || []) clearInterval(timer);
+    this.recoveryMonitors?.clear();
   }
 
   _assertAcceptingOperations() {

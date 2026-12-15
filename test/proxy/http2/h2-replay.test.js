@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
+import http from 'node:http';
 import http2 from 'node:http2';
 import https from 'node:https';
 import net from 'node:net';
@@ -11,6 +12,65 @@ import tls from 'node:tls';
 
 import { CertificateAuthority } from '../../../src/proxy/certificate-authority.js';
 import { ProxyServer } from '../../../src/proxy/proxy-server.js';
+
+test('a late error from a rejected HTTP/1 attempt cannot reset the HTTP/2 retry', { timeout: 10000 }, async t => {
+  let attempts = 0;
+  let replacement;
+  const provider = http.createServer((request, response) => {
+    request.resume();
+    if (++attempts === 1) {
+      response.writeHead(410, { 'content-length': 4 });
+      response.flushHeaders(); // Keep the rejected response incomplete.
+      return;
+    }
+    replacement = response;
+    response.write('first');
+  });
+  const records = [];
+  const proxy = new ProxyServer(null, {
+    onUpstreamProxyRetry: async () => true,
+    onRequest: record => records.push(record)
+  });
+  const requests = t.mock.method(proxy, '_requestWithExactMethod');
+  const server = http2.createServer();
+  server.on('stream', stream => {
+    stream.on('error', () => {});
+    proxy._streamH2Exchange({
+      stream, method: 'GET', fullUrl: 'http://example.test/', authority: 'example.test',
+      path: '/', requestHeaders: {}, requestId: 'retry', startTime: Date.now()
+    });
+  });
+  let client;
+  t.after(() => {
+    client?.destroy();
+    server.close();
+    provider.closeAllConnections();
+    provider.close();
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  proxy.setUpstreamProxy({ host: '127.0.0.1', port: provider.address().port, type: 'http' });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  client = http2.connect(`http://127.0.0.1:${server.address().port}`);
+  const stream = client.request({ ':path': '/' });
+  const chunks = [];
+  const ended = once(stream, 'end');
+  stream.on('data', chunk => {
+    chunks.push(chunk);
+    if (chunks.length === 1) {
+      // Deterministically deliver a queued timeout while the replacement streams.
+      requests.mock.calls[0].result.emit('error', Object.assign(new Error('late timeout'), { code: 'ETIMEDOUT' }));
+      replacement.end('second');
+    }
+  });
+  await ended;
+  assert.equal(attempts, 2);
+  assert.equal(requests.mock.calls[0].result.destroyed, true);
+  assert.equal(Buffer.concat(chunks).toString(), 'firstsecond');
+  assert.equal(records.at(-1).statusCode, 200);
+  assert.equal(records.at(-1).error, undefined);
+});
 
 function createDownstream() {
   return {

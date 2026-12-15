@@ -246,7 +246,7 @@ test('renderer wires summary refreshes and warning styles without weakening Stop
   assert.match(rendererSource, /updateAndroidInterceptorFromMetadata\(data\.metadata\);\s*renderConnectedSources/);
   assert.match(rendererSource, /updateAndroidInterceptorFromMetadata\(metadata\);\s*renderConnectedSources/);
   assert.match(rendererSource, /event\.id === 'android-adb' \? getAndroidSummaryFields\(event\)/);
-  assert.match(rendererSource, /const cleanupPending = i\.id === 'system-proxy' && i\.cleanupPending === true/);
+  assert.match(rendererSource, /const cleanupPending = i\.id !== 'android-adb' && i\.cleanupPending === true/);
   assert.match(rendererSource, /const canStop = i\.active \|\| cleanupPending/);
   assert.match(rendererSource, /canStop && !isExpanded/);
   for (const selector of [

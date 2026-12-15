@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import * as jsyaml from 'js-yaml';
+import { ProxyServer } from '../../src/proxy/proxy-server.js';
 
 const repoRoot = process.cwd();
 const source = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'app.js'), 'utf8');
@@ -111,6 +112,31 @@ paths:
     title: 'Pet YAML API',
     baseUrl: 'https://pets.example.test'
   }]]);
+});
+
+test('imported base URLs preserve Swagger paths and expand OpenAPI server defaults for matching', async () => {
+  const swagger = { swagger: '2.0', host: 'api.example.test', basePath: '/v1' };
+  const server = {
+    url: 'https://{environment}.example.test/{version}',
+    variables: { environment: { default: 'api' }, version: { default: 'v1' } }
+  };
+  for (const [definition, expected] of [
+    [swagger, 'api.example.test/v1'],
+    [{ ...swagger, schemes: ['http', 'https'] }, 'http://api.example.test/v1'],
+    [{ openapi: '3.0.3', servers: [server] }, 'https://api.example.test/v1']
+  ]) {
+    const harness = createHarness();
+    const spec = { ...definition, paths: { '/items': { get: { operationId: 'getItems' } } } };
+    await harness.select('items.json', JSON.stringify(spec));
+    assert.equal(harness.prompts[0].defaultValue, expected);
+    const payload = JSON.parse(harness.fetches[0].options.body);
+    assert.equal(payload.baseUrl, expected);
+    assert.deepEqual(payload.spec, spec);
+    const proxy = new ProxyServer(null);
+    proxy.apiSpecs = [payload];
+    assert.equal(proxy.matchApiSpec('GET', '/v1/items', 'api.example.test')?.operationId, 'getItems');
+    assert.equal(proxy.matchApiSpec('GET', '/items', 'api.example.test'), null);
+  }
 });
 
 test('the short .yml extension is parsed as YAML', async () => {

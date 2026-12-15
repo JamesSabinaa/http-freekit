@@ -339,14 +339,16 @@ export function parseCurlCommand(curlStr) {
         if (!hasExplicitMethod) result.method = 'POST';
       } else if (option === '-A' || option === '--user-agent') {
         if (!explicitHeaderNames.has('user-agent')) {
-          setCurlHeader(result.headers, 'User-Agent', value);
+          if (value) setCurlHeader(result.headers, 'User-Agent', value);
+          else delete result.headers['User-Agent'];
         }
       } else if (option === '-b' || option === '--cookie') {
         if (value !== '' && !value.includes('=')) {
           return { error: `File- or stdin-backed ${option} values cannot be imported from a pasted cURL command` };
         }
-        if (!explicitHeaderNames.has('cookie')) {
-          setCurlHeader(result.headers, 'Cookie', value);
+        if (value && !explicitHeaderNames.has('cookie')) {
+          const previous = result.headers.Cookie;
+          setCurlHeader(result.headers, 'Cookie', previous ? previous + '; ' + value : value);
         }
       } else if (option === '-u' || option === '--user') {
         if (!value.includes(':')) {

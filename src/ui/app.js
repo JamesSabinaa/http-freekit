@@ -688,8 +688,8 @@
         message.chunkIndex !== undefined || message.chunkCount !== undefined;
       if (!hasChunkMetadata) {
         pendingTrafficDumpChunks.clear();
-        restoreTrafficDump(message.requests);
         trafficDumpReady = true;
+        restoreTrafficDump(message.requests);
         return true;
       }
       if (typeof message.dumpId !== 'string' || !message.dumpId ||
@@ -730,8 +730,8 @@
       if (appliedTrafficDumpIds.size > 32) {
         appliedTrafficDumpIds.delete(appliedTrafficDumpIds.values().next().value);
       }
-      restoreTrafficDump(pending.chunks.flat());
       trafficDumpReady = true;
+      restoreTrafficDump(pending.chunks.flat());
       return true;
     }
 
@@ -1299,7 +1299,7 @@
         case 'init': {
           beginTrafficDumpSync();
           const proxyPortEl = document.getElementById('proxyPortDisplay');
-          if (proxyPortEl) proxyPortEl.textContent = `127.0.0.1:${msg.proxyPort}`;
+          if (proxyPortEl) proxyPortEl.textContent = msg.proxyAddress || `127.0.0.1:${msg.proxyPort}`;
           const apiPortEl = document.getElementById('apiPortDisplay');
           if (apiPortEl) apiPortEl.textContent = msg.apiPort;
           const settingsProxyEl = document.getElementById('settingsProxyPort');
@@ -1338,6 +1338,7 @@
             if (loaded) ensureDefaultMockRules();
           });
           loadBreakpointRules();
+          updateBreakpointBanner();
           loadUpstreamProxy();
           loadBottingToolsProxyProviders();
           loadAutoRotateProxyOnError();
@@ -1369,10 +1370,8 @@
               requests[idx] = msg.data;
               applyFilter();
               // If this request is currently selected, refresh the detail view
-              const detailPanel = document.getElementById('detailPanel');
               if (isSelectedTrafficRequest(msg.data)) {
-                detailPanel._request = msg.data;
-                renderDetailCards(msg.data);
+                showDetail(msg.data);
               }
             }
           }
@@ -1572,9 +1571,57 @@
       return !getTrafficListVisibilityMatcher()(req);
     }
 
+    let deferredSearch = null;
+
+    async function searchDeferredTraffic(filters) {
+      if (!filters.length || !requests.some(req => req._deferredTrafficDetail === true) ||
+          !trafficDumpReady) {
+        deferredSearch = null;
+        return;
+      }
+      const key = JSON.stringify([trafficConnectionEpoch, filters]);
+      if (deferredSearch?.key !== key) {
+        deferredSearch = { key, running: false, attempted: new WeakSet() };
+      }
+      const search = deferredSearch;
+      if (search.running) return;
+      search.running = true;
+      // Fetch one large row at a time. Each successful hydration reapplies the
+      // current filter and shares its generation-checked GET with selection.
+      try {
+        while (search === deferredSearch && trafficDumpReady) {
+          const next = requests.find(req => {
+            if (req._deferredTrafficDetail !== true || search.attempted.has(req)) return false;
+            // A summary includes the exact status and up to 32 method characters.
+            // A compact identity-only record can omit both.
+            if (filters.some(filter =>
+              ((filter.type === 'status' && req.statusCode != null) ||
+               (filter.type === 'method' && req.method?.length < 32)) &&
+              !matchesFilter(req, filter)
+            )) return false;
+            return !matchesAllFilters(req, filters) ||
+              (req.method?.length === 32 && filters.some(filter => filter.type === 'method'));
+          });
+          if (!next) break;
+          search.attempted.add(next);
+          try {
+            await resolveDeferredTrafficRequest(next);
+          } catch (error) {
+            if (search === deferredSearch && trafficDumpReady && requests.includes(next) && !search.warned) {
+              search.warned = true;
+              toast('Some traffic could not be searched. ' + error.message, 'error');
+            }
+          }
+        }
+      } finally {
+        search.running = false;
+      }
+    }
+
     function applyFilter() {
       const raw = document.getElementById('searchInput').value.trim();
       const filters = activeMcpTrafficFilters || (raw ? parseFilters(raw) : []);
+      void searchDeferredTraffic(filters);
 
       // Rebuild wsFramesByParent index (handles clears, imports, etc.)
       wsFramesByParent = Object.create(null);
@@ -3137,12 +3184,14 @@
         // decoded representation instead of normalizing percent escapes through
         // the structured form editor before it reaches Send or snippet export.
         if (ct.includes('application/x-www-form-urlencoded') && !semanticReplay && !replay.notice) {
-          const fields = Array.from(new URLSearchParams(req.requestBody), ([key, value]) => ({ key, value, enabled: true }));
-          // Empty names are valid on the wire but the form editor treats them
-          // as unused placeholders. Preserve such captures in raw mode.
-          if (fields.every(field => field.key !== '')) {
+          // The form editor serializes as UTF-8 and drops empty names. Use it
+          // only when it can reproduce the original bytes and declared charset.
+          const charset = ct.match(/;\s*charset\s*=\s*"?([^";\s]+)/)?.[1];
+          const params = new URLSearchParams(req.requestBody);
+          if ((!charset || charset === 'utf-8' || charset === 'utf8') &&
+              !params.has('') && params.toString() === req.requestBody) {
             bodyType = 'urlencoded';
-            urlEncodedFields = fields;
+            urlEncodedFields = Array.from(params, ([key, value]) => ({ key, value, enabled: true }));
           }
         } else if (ct.includes('json')) bodyFormat = 'json';
         else if (ct.includes('xml')) bodyFormat = 'xml';
@@ -3512,7 +3561,7 @@
                 <pre id="breakpoint-edit-headers" ${breakpointIdentityAttrs} class="breakpoint-edit-value breakpoint-edit-pre" role="button" tabindex="0" aria-label="Edit response headers" aria-describedby="breakpoint-edit-instructions" ondblclick="editBreakpointField(this.dataset.requestId, this.dataset.lifecycleId, 'headers')" onkeydown="activateBreakpointFieldOnKeyboard(event, this.dataset.requestId, this.dataset.lifecycleId, 'headers')">${esc(JSON.stringify(draft.headers, null, 2))}</pre>
               </div>
               <div class="breakpoint-edit-row">
-                <span class="breakpoint-edit-label">Body</span>
+                <span class="breakpoint-edit-label">Body${draft.bodyEncoding === 'base64' ? ' (Base64)' : ''}</span>
                 <pre id="breakpoint-edit-body" ${breakpointIdentityAttrs} class="breakpoint-edit-value breakpoint-edit-pre" role="button" tabindex="0" aria-label="Edit response body" aria-describedby="breakpoint-edit-instructions" ondblclick="editBreakpointField(this.dataset.requestId, this.dataset.lifecycleId, 'body')" onkeydown="activateBreakpointFieldOnKeyboard(event, this.dataset.requestId, this.dataset.lifecycleId, 'body')">${esc(draft.body || '')}</pre>
               </div>` : `
               <div class="breakpoint-edit-row">
@@ -3528,7 +3577,7 @@
                 <pre id="breakpoint-edit-headers" ${breakpointIdentityAttrs} class="breakpoint-edit-value breakpoint-edit-pre" role="button" tabindex="0" aria-label="Edit request headers" aria-describedby="breakpoint-edit-instructions" ondblclick="editBreakpointField(this.dataset.requestId, this.dataset.lifecycleId, 'headers')" onkeydown="activateBreakpointFieldOnKeyboard(event, this.dataset.requestId, this.dataset.lifecycleId, 'headers')">${esc(JSON.stringify(draft.headers, null, 2))}</pre>
               </div>
               <div class="breakpoint-edit-row">
-                <span class="breakpoint-edit-label">Body</span>
+                <span class="breakpoint-edit-label">Body${draft.bodyEncoding === 'base64' ? ' (Base64)' : ''}</span>
                 <pre id="breakpoint-edit-body" ${breakpointIdentityAttrs} class="breakpoint-edit-value breakpoint-edit-pre" role="button" tabindex="0" aria-label="Edit request body" aria-describedby="breakpoint-edit-instructions" ondblclick="editBreakpointField(this.dataset.requestId, this.dataset.lifecycleId, 'body')" onkeydown="activateBreakpointFieldOnKeyboard(event, this.dataset.requestId, this.dataset.lifecycleId, 'body')">${esc(draft.body || '')}</pre>
               </div>`;
         html += `<div class="detail-card" style="border-left:4px solid #f1971f;background:#f1971f11;">
@@ -4560,6 +4609,9 @@
 
     function formatBody(body, contentType) {
       if (!body) return '<span style="color:var(--text-watermark);">Empty</span>';
+      if (body.type === 'Buffer' && Array.isArray(body.data)) {
+        return 'Base64: ' + bytesToBase64(Uint8Array.from(body.data));
+      }
 
       // Image detection — show as image
       if (contentType && (contentType.includes('image/png') || contentType.includes('image/jpeg') || contentType.includes('image/gif') || contentType.includes('image/webp') || contentType.includes('image/svg'))) {
@@ -5287,8 +5339,7 @@
       return lines.join('\n');
     }
 
-    function decodeProtobufBody(body, context = {}) {
-      const bytes = bodyToBytes(body, context);
+    function decodeProtobufBody(body, context = {}, bytes = bodyToBytes(body, context)) {
       if (!bytes.length) return '';
       const type = inferProtobufMessageType(context);
       if (type) {
@@ -5309,9 +5360,32 @@
       }
     }
 
+    function decodeGrpcWebText(bytes) {
+      const text = new TextDecoder().decode(bytes).replace(/[\t\r\n ]/g, '');
+      // Each server flush can carry its own padding, even within a frame.
+      const decoded = new Uint8Array(Math.floor(text.length * 3 / 4));
+      let written = 0;
+      for (let start = 0; start < text.length;) {
+        const pad = text.indexOf('=', start);
+        const end = pad === -1 ? text.length : pad + (text[pad + 1] === '=' ? 2 : 1);
+        const chunk = atob(text.slice(start, end));
+        for (let i = 0; i < chunk.length; i++) decoded[written++] = chunk.charCodeAt(i);
+        start = end;
+      }
+      return decoded.subarray(0, written);
+    }
+
     function decodeGrpcBody(body, context = {}) {
-      const bytes = bodyToBytes(body, context);
+      let bytes = bodyToBytes(body, context);
       if (!bytes.length) return '';
+      const grpcWeb = /^application\/grpc-web(-text)?(?:\+[^;\s]+)?(?:\s*;|$)/i.exec(context.contentType || '');
+      if (grpcWeb?.[1]) {
+        try {
+          bytes = decodeGrpcWebText(bytes);
+        } catch {
+          return 'Unable to decode gRPC-Web text. Invalid base64 transport.';
+        }
+      }
       const chunks = [];
       let offset = 0;
       let index = 0;
@@ -5320,7 +5394,7 @@
       const decodeType = manualType || schemaType;
       const grpcEncoding = grpcEncodingForContext(context);
       const isConnect = isConnectContentType(context.contentType);
-      const isGrpcWeb = /^application\/grpc-web(?:\+[^;\s]+)?(?:\s*;|$)/i.test(context.contentType || '');
+      const isGrpcWeb = !!grpcWeb;
 
       while (offset + 5 <= bytes.length) {
         const flags = bytes[offset];
@@ -5332,7 +5406,7 @@
         const validFlags = isConnect ? (flags & ~0x03) === 0
           : isGrpcWeb ? (flags & ~0x81) === 0 : (flags === 0 || flags === 1);
         if (offset + size > bytes.length || !validFlags || (trailers && offset + size !== bytes.length)) {
-          return 'Unable to decode gRPC frames. Showing as protobuf payload instead.\n\n' + decodeProtobufBody(body, context);
+          return 'Unable to decode gRPC frames. Showing as protobuf payload instead.\n\n' + decodeProtobufBody(body, context, bytes);
         }
 
         let message = bytes.slice(offset, offset + size);
@@ -5527,14 +5601,13 @@
 
       // Track open spans across lines so multi-line syntax spans don't break layout.
       // At each line break, close any open <span> tags and re-open them on the next line.
-      let openSpans = []; // stack of full <span ...> opening tags
+      const openSpans = []; // stack of full <span ...> opening tags
       return lines.map(line => {
         // Prepend any spans that were open from previous line
-        let prefix = openSpans.join('');
-        let suffix = '</span>'.repeat(openSpans.length);
+        const prefix = openSpans.join('');
 
         // Now scan this line's content to update the open span stack
-        const tagRe = /<span\s[^>]*>|<\/span>/g;
+        const tagRe = /<span(?:\s[^>]*)?>|<\/span>/g;
         let m;
         // Work on the raw line content (before prefix/suffix)
         while ((m = tagRe.exec(line)) !== null) {
@@ -5545,7 +5618,8 @@
           }
         }
 
-        // Close spans carried from previous line, render the line, re-open for next
+        // Close only the spans still open at the end of this line.
+        const suffix = '</span>'.repeat(openSpans.length);
         return '<span class="body-line">' + prefix + (line || ' ') + suffix + '</span>';
       }).join('');
     }
@@ -5572,7 +5646,10 @@
 
       switch (mode) {
         case 'image': {
-          const safeImageDataUri = getSafeImageDataUri(body);
+          let safeImageDataUri = getSafeImageDataUri(body);
+          if (!safeImageDataUri && /^image\/svg\+xml\s*(?:;|$)/i.test(contentType) && /^\s*</.test(body)) {
+            safeImageDataUri = 'data:image/svg+xml;base64,' + bytesToBase64(new TextEncoder().encode(body));
+          }
           if (safeImageDataUri) {
             return '<div style="display:flex;align-items:center;justify-content:center;padding:20px;background:var(--bg-lowlight);border-radius:4px;">' +
               '<img src="' + escapeHtmlAttribute(safeImageDataUri) + '" style="max-width:100%;max-height:60vh;object-fit:contain;border-radius:4px;box-shadow:0 2px 10px rgba(0,0,0,0.3);" alt="Response image">' +
@@ -5774,6 +5851,10 @@
       const standalone = standaloneBodyViewers[elementId];
       if (standalone) {
         standalone.mode = mode;
+        if (elementId === 'sendResBody') {
+          const tab = sendTabs.find(t => t.id === activeSendTab);
+          if (tab?.response) tab.response.mode = mode;
+        }
         renderBodyViewer(elementId, standalone.body, standalone.contentType, mode, standalone.context || {});
         return;
       }
@@ -6125,6 +6206,33 @@
         (!requireExpandedCard || expandedInterceptorId === operation.id);
     }
 
+    async function refreshInterceptorInventory(operation, requireExpandedCard = true) {
+      const generation = ++interceptorStateGeneration;
+      try {
+        const response = await fetch(`${API_BASE}/api/interceptors`);
+        const data = await response.json();
+        if (generation !== interceptorStateGeneration ||
+            !isCurrentInterceptorOperation(operation, requireExpandedCard)) return;
+        if (!Array.isArray(data.interceptors)) throw new Error('Interceptor list returned an invalid response');
+        allInterceptors = data.interceptors;
+        renderConnectedSources(allInterceptors);
+      } catch (error) {
+        if (generation === interceptorStateGeneration && isCurrentInterceptorOperation(operation, requireExpandedCard)) {
+          console.error('[Error]', error.message);
+        }
+      }
+    }
+
+    function updateJvmInterceptorFromMetadata(owned) {
+      allInterceptors = allInterceptors.map(interceptor => interceptor.id === 'jvm' ? {
+        ...interceptor,
+        active: owned.length > 0,
+        interceptionActive: owned.some(process => !process.activationUncertain),
+        activationUncertain: owned.some(process => process.activationUncertain)
+      } : interceptor);
+      renderConnectedSources(allInterceptors);
+    }
+
     // Interceptors that have expandable config components
     const EXPANDABLE_INTERCEPTORS = new Set(['docker', 'existing-terminal', 'electron', 'android-adb', 'jvm']);
 
@@ -6270,13 +6378,19 @@
         ...allInterceptors[idx],
         active: !!event.active,
         pid: event.pid || null,
+        ...(typeof event.focusable === 'boolean' ? { focusable: event.focusable } : {}),
+        ...(typeof event.cleanupPending === 'boolean' ? { cleanupPending: event.cleanupPending } : {}),
+        ...(event.id === 'jvm' ? {
+          interceptionActive: event.interceptionActive ?? !!event.active,
+          activationUncertain: !!event.activationUncertain
+        } : {}),
         ...(event.id === 'android-adb' ? getAndroidSummaryFields(event) : {})
       };
+      renderConnectedSources(allInterceptors);
       if (!event.active && expandedInterceptorId === event.id) {
         collapseInterceptorCard();
         return;
       }
-      renderConnectedSources(allInterceptors);
       filterInterceptors();
     }
 
@@ -6323,7 +6437,7 @@
       // Render each interceptor card
       filtered.forEach((i, index) => {
         const desc = INTERCEPTOR_DESCRIPTIONS[i.id] || [''];
-        const cleanupPending = i.id === 'system-proxy' && i.cleanupPending === true;
+        const cleanupPending = i.id !== 'android-adb' && i.cleanupPending === true;
         const certificateSetupRequired = i.unavailableReason === 'firefox-certificate-setup-required';
         const canStop = i.active || cleanupPending;
         const isDisabled = !i.activable && !cleanupPending;
@@ -6362,7 +6476,7 @@
         card.className = `intercept-card${isDisabled ? ' disabled' : ''}${isExpanded ? ' expanded' : ''}`;
         card.dataset.interceptorId = i.id;
         card.style.order = index;
-        const isDownloadAction = !i.activable && !certificateSetupRequired && !!BROWSER_DOWNLOAD_URLS[i.id];
+        const isDownloadAction = !cleanupPending && !i.activable && !certificateSetupRequired && !!BROWSER_DOWNLOAD_URLS[i.id];
         const hasPrimaryAction = i.activable || cleanupPending || isDownloadAction;
         if (isDownloadAction) {
           card.classList.remove('disabled');
@@ -6475,20 +6589,7 @@
           interceptorsInProgress.delete(id);
           filterInterceptors();
         }
-        // Refresh interceptor state
-        const generation = ++interceptorStateGeneration;
-        try {
-          const res = await fetch(`${API_BASE}/api/interceptors`);
-          const data = await res.json();
-          if (!isCurrentInterceptorOperation(operation, false)) return;
-          if (generation === interceptorStateGeneration) {
-            if (!Array.isArray(data.interceptors)) throw new Error('Interceptor list returned an invalid response');
-            allInterceptors = data.interceptors;
-            renderConnectedSources(allInterceptors);
-          }
-        } catch (e) {
-          if (generation === interceptorStateGeneration && isCurrentInterceptorOperation(operation, false)) console.error('[Error]', e.message);
-        }
+        await refreshInterceptorInventory(operation, false);
       }
 
       if (!isCurrentInterceptorOperation(operation, false)) return;
@@ -7017,16 +7118,7 @@
           renderAndroidConfig(container);
         }
 
-        // Refresh interceptor list for pill update
-        try {
-          const r = await fetch(`${API_BASE}/api/interceptors`);
-          const d = await r.json();
-          if (!isCurrentInterceptorOperation(operation)) return;
-          allInterceptors = d.interceptors;
-          renderConnectedSources(allInterceptors);
-        } catch (e) {
-          if (isCurrentInterceptorOperation(operation)) console.error('[Error]', e.message);
-        }
+        await refreshInterceptorInventory(operation);
 
         if (isCurrentInterceptorOperation(operation)) {
           if (data.metadata?.mode === 'app-uncertain') {
@@ -7053,16 +7145,7 @@
           // A failed activation can still retain uncertain or cleanup-only
           // ownership. Refresh the lifecycle snapshot so Stop stays available
           // even when the error response could not include metadata.
-          try {
-            const response = await fetch(`${API_BASE}/api/interceptors`);
-            const data = await response.json();
-            if (isCurrentInterceptorOperation(operation)) {
-              allInterceptors = data.interceptors;
-              renderConnectedSources(allInterceptors);
-            }
-          } catch (refreshError) {
-            if (isCurrentInterceptorOperation(operation)) console.error('[Error]', refreshError.message);
-          }
+          await refreshInterceptorInventory(operation);
         }
       } finally {
         interceptorsInProgress.delete('android-adb');
@@ -7248,14 +7331,7 @@
               ? data.metadata.activatedProcesses
               : expandedInterceptorMetadata?.activatedProcesses || []
           };
-          const owned = expandedInterceptorMetadata.activatedProcesses;
-          allInterceptors = allInterceptors.map(interceptor => interceptor.id === 'jvm' ? {
-            ...interceptor,
-            active: owned.length > 0,
-            interceptionActive: owned.some(process => !process.activationUncertain),
-            activationUncertain: owned.some(process => process.activationUncertain)
-          } : interceptor);
-          renderConnectedSources(allInterceptors);
+          updateJvmInterceptorFromMetadata(expandedInterceptorMetadata.activatedProcesses);
           metadataUpdated = true;
         }
 
@@ -7273,16 +7349,7 @@
           renderJvmConfig(container);
         }
 
-        // Refresh interceptor list for pill update
-        try {
-          const r = await fetch(`${API_BASE}/api/interceptors`);
-          const d = await r.json();
-          if (!isCurrentInterceptorOperation(operation)) return;
-          allInterceptors = d.interceptors;
-          renderConnectedSources(allInterceptors);
-        } catch (e) {
-          if (isCurrentInterceptorOperation(operation)) console.error('[Error]', e.message);
-        }
+        await refreshInterceptorInventory(operation);
 
         if (isCurrentInterceptorOperation(operation)) {
           toast(`JVM process ${data.metadata?.name || pid} attached`, 'success');
@@ -7317,10 +7384,10 @@
           processes: metadata.processes,
           activatedProcesses: metadata.activatedProcesses
         };
-        const container = document.getElementById('interceptConfig-jvm');
-        if (container) {
-          renderJvmConfig(container);
-        }
+        // An older inventory may still contain processes removed by this refresh.
+        interceptorStateGeneration++;
+        updateJvmInterceptorFromMetadata(metadata.activatedProcesses);
+        filterInterceptors();
         toast('Process list refreshed', 'success');
       } catch (err) {
         if (isCurrentInterceptorOperation(operation)) {
@@ -7604,6 +7671,11 @@
     }
 
     function mockDragStart(e, ruleId) {
+      if (mockNewDraftIds.has(ruleId)) {
+        e.preventDefault();
+        mockDragId = null;
+        return;
+      }
       if (mockSaveInProgress || mockRevertInProgress || mockResetInProgress || mockCollectionMutationCount > 0) return;
       mockDragId = ruleId;
       e.dataTransfer.effectAllowed = 'move';
@@ -7792,6 +7864,11 @@
         return;
       }
       if (!mockDragId || mockDragId === targetId) return;
+      if (mockNewDraftIds.has(mockDragId) || mockNewDraftIds.has(targetId)) {
+        mockDragId = null;
+        toast('Save the new rule before reordering it.', 'info');
+        return;
+      }
 
       // Check if Shift is held — if so, combine into a group
       if (e.shiftKey) {
@@ -7811,7 +7888,7 @@
       const [moved] = siblings.splice(fromIdx, 1);
       siblings.splice(toIdx, 0, moved);
 
-      const ids = siblings.map(r => r.id);
+      const ids = siblings.map(r => r.id).filter(id => !mockNewDraftIds.has(id));
       const operation = ++mockReorderGeneration;
       const reorderRequest = _queueMockCollectionMutation(
         () => _persistMockRuleOrder(operation, ids, previousIds, group?.id)
@@ -8111,6 +8188,7 @@
       const isExpanded = mockExpandedRules.has(rule.id);
       const isEditing = mockEditingRule === rule.id;
       const isDraft = mockDraftRules.has(rule.id);
+      const isNewDraft = isDraft && mockNewDraftIds.has(rule.id);
       const summary = mockRuleSummary(rule);
       const color = MOCK_METHOD_COLORS[summary.methodStr] || MOCK_METHOD_COLORS['*'];
       const disabledClass = rule.enabled === false ? ' mock-rule-disabled' : '';
@@ -8121,14 +8199,18 @@
       const serverMutationDisabledAttr = serverMutationDisabled ? ' disabled' : '';
       const detailsId = 'mockRuleDetails_' + rule.id.replace(/[^a-zA-Z0-9_-]/g, '');
 
-      let html = '<div class="mock-rule-card' + disabledClass + editingClass + draftClass + '" data-rule-id="' + escapeHtmlAttribute(rule.id) + '" draggable="true" ondragstart="mockDragStart(event, this.dataset.ruleId)" ondragover="mockDragOver(event)" ondrop="mockDrop(event, this.dataset.ruleId)" ondragend="mockDragEnd(event)">';
+      const dragAttrs = isNewDraft ? 'draggable="false"' :
+        'draggable="true" ondragstart="mockDragStart(event, this.dataset.ruleId)" ondragover="mockDragOver(event)" ondrop="mockDrop(event, this.dataset.ruleId)" ondragend="mockDragEnd(event)"';
+      let html = '<div class="mock-rule-card' + disabledClass + editingClass + draftClass + '" data-rule-id="' + escapeHtmlAttribute(rule.id) + '" ' + dragAttrs + '>';
 
       html += '<div class="mock-rule-summary">';
       const isRenaming = mockRenamingRuleId === rule.id;
       html += isRenaming
         ? '<div class="mock-rule-disclosure mock-rule-disclosure-static">'
         : '<button type="button" class="mock-rule-disclosure" onclick="toggleMockRuleExpand(this.closest(\'.mock-rule-card\').dataset.ruleId)" aria-expanded="' + (isExpanded || isEditing) + '" aria-controls="' + escapeHtmlAttribute(detailsId) + '" aria-description="' + (isExpanded || isEditing ? 'Collapse rule details' : 'Show rule details') + '">';
-      html += '<span class="mock-drag-handle" title="Drag to reorder">&#10303;</span>';
+      html += isNewDraft
+        ? '<span title="Save the new rule before reordering it.">Unsaved</span>'
+        : '<span class="mock-drag-handle" title="Drag to reorder">&#10303;</span>';
       html += '<span class="mock-rule-icon" style="background:' + color + ';"></span>';
       html += '<span class="method-badge method-' + escapeHtmlAttribute(summary.methodStr === 'ANY' ? 'OPTIONS' : summary.methodStr) + '" style="font-size:11px;flex-shrink:0;">' + esc(summary.methodStr) + '</span>';
       if (isRenaming) {
@@ -8747,7 +8829,7 @@
           html += '<button class="mock-add-matcher-btn" onclick="addMockRespHeader(\'' + eid + '\')">+ Add header</button>';
           html += '</div>';
           html += '<div class="form-group" style="margin-bottom:0;"><label style="font-size:11px;margin-bottom:3px;">Response Body</label>';
-          html += '<textarea placeholder=\'{"message": "Mocked!"}\' onchange="mockEditDraft.action.body=this.value">' + esc(action.body || '') + '</textarea></div>';
+          html += renderMockBodyEditor(action, 'body', '{"message": "Mocked!"}') + '</div>';
           break;
 
         case 'forward':
@@ -8822,9 +8904,9 @@
           html += '<option value="match-replace"' + (reqBodyMode === 'match-replace' ? ' selected' : '') + '>Match and replace text in the request body</option>';
           html += '</select>';
           if (reqBodyMode === 'replace-fixed') {
-            html += '<textarea class="mock-transform-textarea" placeholder="Replacement body content" onchange="mockEditDraft.action.body=this.value">' + esc(action.body || '') + '</textarea>';
+            html += renderMockBodyEditor(action, 'body', 'Replacement body content');
           } else if (reqBodyMode === 'json-merge') {
-            html += '<textarea class="mock-transform-textarea" placeholder=\'{"key": "new-value"}\' onchange="mockEditDraft.action.body=this.value">' + esc(action.body || '') + '</textarea>';
+            html += renderMockBodyEditor(action, 'body', '{"key": "new-value"}');
             html += '<div style="font-size:11px;color:var(--text-watermark);margin-top:4px;">Properties in this JSON will be merged into the request body, overwriting matching keys.</div>';
           } else if (reqBodyMode === 'match-replace') {
             html += '<input type="text" class="mock-transform-input" placeholder="Text to find" value="' + escapeHtmlAttribute(action.bodyMatchPattern || '') + '" onchange="mockEditDraft.action.bodyMatchPattern=this.value">';
@@ -8883,9 +8965,9 @@
           html += '<option value="match-replace"' + (resBodyMode === 'match-replace' ? ' selected' : '') + '>Match and replace text in the response body</option>';
           html += '</select>';
           if (resBodyMode === 'replace-fixed') {
-            html += '<textarea class="mock-transform-textarea" placeholder="Replacement body content" onchange="mockEditDraft.action.resBody=this.value">' + esc(action.resBody || '') + '</textarea>';
+            html += renderMockBodyEditor(action, 'resBody', 'Replacement body content');
           } else if (resBodyMode === 'json-merge') {
-            html += '<textarea class="mock-transform-textarea" placeholder=\'{"key": "new-value"}\' onchange="mockEditDraft.action.resBody=this.value">' + esc(action.resBody || '') + '</textarea>';
+            html += renderMockBodyEditor(action, 'resBody', '{"key": "new-value"}');
             html += '<div style="font-size:11px;color:var(--text-watermark);margin-top:4px;">Properties will be merged into the response body, overwriting matching keys.</div>';
           } else if (resBodyMode === 'match-replace') {
             html += '<input type="text" class="mock-transform-input" placeholder="Text to find" value="' + escapeHtmlAttribute(action.resBodyMatchPattern || '') + '" onchange="mockEditDraft.action.resBodyMatchPattern=this.value">';
@@ -8953,6 +9035,24 @@
           break;
       }
       return addGeneratedControlAccessibleNames(html, action.type.replace(/-/g, ' ') + ' action');
+    }
+
+    function renderMockBodyEditor(action, field, placeholder) {
+      const body = action[field];
+      const cls = action.type === 'fixed-response' ? '' : ' class="mock-transform-textarea"';
+      if (body?.type === 'Buffer' && Array.isArray(body.data)) {
+        return `<label>Base64<textarea${cls} onchange="updateMockBinaryBody('${field}', this)">${bytesToBase64(Uint8Array.from(body.data))}</textarea></label>`;
+      }
+      return `<textarea${cls} placeholder="${escapeHtmlAttribute(placeholder)}" onchange="mockEditDraft.action.${field}=this.value">${esc(body || '')}</textarea>`;
+    }
+
+    function updateMockBinaryBody(field, input) {
+      if (!isCanonicalSendBase64(input.value)) {
+        input.value = bytesToBase64(Uint8Array.from(mockEditDraft.action[field].data));
+        toast('Invalid Base64. Restored the previous body.', 'error');
+        return;
+      }
+      mockEditDraft.action[field] = { type: 'Buffer', data: Array.from(atob(input.value), c => c.charCodeAt(0)) };
     }
 
     function preserveOpenMockEdit(nextRuleId) {
@@ -12603,12 +12703,14 @@
         let replacementTab = null;
         if (projected.tabs.length > 0) {
           applyStoredSendWorkspace(projected);
-        } else if (journalEntries.length > 0) {
+        } else if (!storageCorrupt) {
+          // Give even the first empty tab a unique identity and a create
+          // journal before another window can publish a workspace change.
           sendTabs = [];
           replacementTab = createEmptySendTab();
           sendTabs = [replacementTab];
         }
-        if (projected.tabs.length > 0 || journalEntries.length > 0) {
+        if (projected.tabs.length > 0 || replacementTab) {
           sendTabCounter = sendTabs.reduce((max, tab) => Math.max(max, parseSendTabId(tab.id) || 0), 0);
           const savedActive = safeLocalStorageGet('http-freekit-send-active');
           activeSendTab = savedActive && sendTabs.some(tab => tab.id === savedActive)
@@ -12695,7 +12797,7 @@
           viewLink.onclick = tab.response.trafficId ? () => {
             const trafficTab = document.querySelector('.sidebar-item[data-panel="traffic"]');
             if (trafficTab) switchPanel(trafficTab, 'traffic');
-            selectRequest(tab.response.trafficId, true);
+            selectRequest(tab.response.trafficId, false);
           } : null;
         }
       } else {
@@ -13099,7 +13201,7 @@
           viewLink.onclick = data.trafficId ? () => {
             const trafficTab = document.querySelector('.sidebar-item[data-panel="traffic"]');
             if (trafficTab) switchPanel(trafficTab, 'traffic');
-            selectRequest(data.trafficId, true);
+            selectRequest(data.trafficId, false);
           } : null;
         }
 
@@ -13210,6 +13312,7 @@
     let uiSettingsConfirmedGeneration = 0;
     let uiSettingsConfirmed = { hideTunnelRequests, filterSafeFonts };
     const uiSettingsPendingSaves = new Set();
+    let uiSettingsReloadAfterSaves = false;
 
     async function parseUiSettingsResponse(response, requireSaveConfirmation = false) {
       let data;
@@ -13258,6 +13361,7 @@
     }
 
     async function saveUiSettingsChange(changes, saveGeneration) {
+      if (uiSettingsPendingSaves.size) uiSettingsReloadAfterSaves = true;
       uiSettingsPendingSaves.add(saveGeneration);
       try {
         const response = await fetch(API_BASE + '/api/ui-settings', {
@@ -13287,6 +13391,12 @@
         if (saveGeneration !== uiSettingsSaveGeneration) return;
         synchronizeUiSettings(uiSettingsConfirmed);
         toast('Error: ' + err.message, 'error');
+      } finally {
+        // Client generations protect edits but cannot tell us the server's write order.
+        if (!uiSettingsPendingSaves.size && uiSettingsReloadAfterSaves) {
+          uiSettingsReloadAfterSaves = false;
+          await loadUiSettings();
+        }
       }
     }
 
@@ -13309,6 +13419,8 @@
     }
 
     let trafficListsSaveGeneration = 0;
+    let trafficListsSavesInFlight = 0;
+    let trafficListsReloadAfterSaves = false;
     let trafficListsMutationGeneration = 0;
     let trafficListsStateGeneration = 0;
     let trafficListsLoadGeneration = 0;
@@ -13730,6 +13842,8 @@
       const submittedLists = cloneTrafficLists(trafficLists);
       clearTimeout(trafficListsFilterTimer);
       refreshTrafficListsFilter(true);
+      if (trafficListsSavesInFlight) trafficListsReloadAfterSaves = true;
+      trafficListsSavesInFlight++;
       try {
         const response = await fetch(API_BASE + '/api/traffic-lists', {
           method: 'PUT',
@@ -13757,6 +13871,12 @@
               : ''),
           'error'
         );
+      } finally {
+        trafficListsSavesInFlight--;
+        if (!trafficListsSavesInFlight && trafficListsReloadAfterSaves) {
+          trafficListsReloadAfterSaves = false;
+          if (!trafficListsDirty) await loadTrafficLists();
+        }
       }
     }
 
@@ -14348,6 +14468,8 @@
     let portConfigLoadGeneration = 0;
     let portConfigSaveGeneration = 0;
     let portConfigSavesInFlight = 0;
+    let portConfigReloadAfterSaves = false;
+    let portConfigConfirmedRange = null;
 
     async function parsePortConfigResponse(response, requireSaveConfirmation = false) {
       let data;
@@ -14404,6 +14526,8 @@
       const min = minEl.value;
       const max = maxEl.value;
       const saveGeneration = ++portConfigSaveGeneration;
+      if (portConfigSavesInFlight) portConfigReloadAfterSaves = true;
+      portConfigConfirmedRange = null;
       portConfigSavesInFlight++;
       portConfigLoadGeneration++;
       try {
@@ -14417,6 +14541,7 @@
         if (minEl.value === min && maxEl.value === max) {
           minEl.value = String(range.minPort);
           maxEl.value = String(range.maxPort);
+          portConfigConfirmedRange = range;
         }
         toast('Port range saved (takes effect on restart)', 'success');
       } catch (err) {
@@ -14424,6 +14549,14 @@
         toast('Error: ' + err.message, 'error');
       } finally {
         portConfigSavesInFlight--;
+        if (!portConfigSavesInFlight && portConfigReloadAfterSaves) {
+          portConfigReloadAfterSaves = false;
+          // Leave unsaved edits alone, including edits made after the latest response.
+          if (portConfigConfirmedRange && minEl.value === String(portConfigConfirmedRange.minPort) &&
+              maxEl.value === String(portConfigConfirmedRange.maxPort)) {
+            await loadPortConfig();
+          }
+        }
       }
     }
 
@@ -15168,6 +15301,21 @@
       return spec;
     }
 
+    function suggestApiSpecBaseUrl(spec) {
+      const server = spec.servers?.[0];
+      if (typeof server?.url === 'string' && server.url) {
+        return server.url.replace(/\{([^{}]+)\}/g, (placeholder, name) =>
+          server.variables?.[name]?.default ?? placeholder
+        );
+      }
+      if (typeof spec.host !== 'string' || !spec.host) return '';
+      const scheme = Array.isArray(spec.schemes)
+        ? spec.schemes.find(value => value === 'https' || value === 'http')
+        : null;
+      const basePath = typeof spec.basePath === 'string' ? spec.basePath : '';
+      return (scheme ? scheme + '://' : '') + spec.host + basePath;
+    }
+
     function uploadApiSpec() {
       const input = document.createElement('input');
       input.type = 'file';
@@ -15185,7 +15333,7 @@
 
           const title = spec.info?.title || file.name;
           const baseUrl = prompt('Base URL for this API (e.g. https://api.example.com):',
-            spec.servers?.[0]?.url || spec.host || '');
+            suggestApiSpecBaseUrl(spec));
           if (baseUrl === null) return;
 
           operation = beginSettingsMutation('api-specs');
@@ -16105,6 +16253,7 @@
       for (const field of editableFields) {
         if (dirty[field]) modifications[field] = draft[field];
       }
+      if (dirty.body && draft.bodyEncoding === 'base64') modifications.bodyEncoding = 'base64';
       return modifications;
     }
 
@@ -16113,18 +16262,22 @@
       const responsePhase = req.breakpointPhase === 'response';
       const expectedPhase = responsePhase ? 'response' : 'request';
       if (breakpointEditDrafts.get(draftKey)?._phase !== expectedPhase) {
+        const capturedBody = req[expectedPhase + 'Body'] || '';
+        const binary = req[expectedPhase + 'BodyEncoding'] === 'base64';
+        const body = binary ? parseSendBase64DataUri(capturedBody)?.base64 : capturedBody;
+        const bodyDraft = { body, bodyEncoding: binary ? 'base64' : 'utf8', originalBody: body };
         breakpointEditDrafts.set(draftKey, responsePhase ? {
           _phase: 'response',
           status: req.upstreamStatusCode || 200,
           headers: { ...(req.responseHeaders || {}) },
-          body: req.responseBody || '',
+          ...bodyDraft,
           _dirty: {}
         } : {
           _phase: 'request',
           method: req.method || 'GET',
           url: req.url || '',
           headers: { ...(req.requestHeaders || {}) },
-          body: req.requestBody || '',
+          ...bodyDraft,
           _dirty: {}
         });
       }
@@ -16182,10 +16335,16 @@
         }
         draft._dirty.headers = true;
       } else if (field === 'body') {
-        const value = prompt(draft._phase === 'response' ? 'Response body:' : 'Request body:', draft.body || '');
+        const binary = draft.bodyEncoding === 'base64';
+        const label = draft._phase === 'response' ? 'Response body' : 'Request body';
+        const value = prompt(label + (binary ? ' (Base64):' : ':'), draft.body || '');
         if (value === null) return;
+        if (binary && !isCanonicalSendBase64(value)) {
+          toast('Enter a valid Base64 body.', 'error');
+          return;
+        }
         draft.body = value;
-        draft._dirty.body = true;
+        draft._dirty.body = value !== draft.originalBody;
       }
 
       renderDetailCards(req);
@@ -16603,6 +16762,15 @@
       if (e.key === 'N' && (e.ctrlKey || e.metaKey) && e.shiftKey && !isInput) {
         e.preventDefault();
         addSendTab();
+        return;
+      }
+
+      // The fallback editor prevents default and Monaco runs its own command.
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey &&
+          !e.defaultPrevented && !e.isComposing && !e.target?.closest?.('.monaco-editor') &&
+          document.getElementById('panel-send')?.classList.contains('active')) {
+        e.preventDefault();
+        sendRequest();
         return;
       }
 

@@ -16,7 +16,7 @@ function section(startMarker, endMarker) {
 const loadSource = section('function loadSendTabState(', 'function inferCurlSendBodyFormat(');
 const loadingSource = section('function setSendLoading(', 'function findHeaderKey(');
 
-test('switching Send tabs restores that tab own loading and Abort state', () => {
+function createHarness() {
   const elements = {
     sendMethod: { value: '' },
     sendUrl: { value: '' },
@@ -25,6 +25,8 @@ test('switching Send tabs restores that tab own loading and Abort state', () => 
     sendResponse: { style: {} },
     sendEmptyResponse: { style: {} },
     sendResBodyMode: { style: {} },
+    sendResDuration: {},
+    sendResHeaders: {},
     sendViewInTraffic: { style: {} },
     sendBtn: { disabled: false, style: {} },
     sendBtnArrow: { style: {} },
@@ -34,6 +36,15 @@ test('switching Send tabs restores that tab own loading and Abort state', () => 
   const context = {
     document: { getElementById: id => elements[id] || null },
     normalizeSendTab: tab => tab,
+    sendTabs: [],
+    saveSendTabState() {},
+    safeLocalStorageSet() {},
+    renderSendTabs() {},
+    renderSendResponseStatus() {},
+    getBodyViewModes: () => [{ value: 'json', label: 'JSON' }, { value: 'text', label: 'Text' }],
+    renderBodyViewer() {},
+    esc: value => value,
+    escapeHtmlAttribute: value => value,
     renderSendHeaders() {},
     cloneSendFormFields: fields => [...fields],
     setSendBodyValue() {},
@@ -53,6 +64,8 @@ test('switching Send tabs restores that tab own loading and Abort state', () => 
     const sendAbortControllers = new Map([['tab-1', { signal: { aborted: false } }]]);
     ${loadingSource}
     ${loadSource}
+    ${section('function switchBodyView(', 'function syntaxHighlightJson(')}
+    ${section('function switchSendTab(', 'function addSendTab(')}
     globalThis.loadingApi = {
       load: loadSendTabState,
       setActive(id) { activeSendTab = id; },
@@ -74,6 +87,38 @@ test('switching Send tabs restores that tab own loading and Abort state', () => 
     response: null
   });
 
+  return { context, elements, tab };
+}
+
+test('switching Send tabs preserves each response view independently', () => {
+  const { context, elements, tab } = createHarness();
+  for (const id of ['tab-1', 'tab-2']) {
+    context.sendTabs.push({
+      ...tab(id),
+      response: { contentType: 'application/json', body: '{}', mode: 'json' }
+    });
+  }
+  context.switchSendTab('tab-1');
+  context.switchBodyView('sendResBody', 'text', 'response');
+  context.switchSendTab('tab-2');
+  assert.equal(elements.sendResBodyMode.value, 'json');
+  context.switchSendTab('tab-1');
+  assert.equal(elements.sendResBodyMode.value, 'text');
+});
+
+test('View in traffic keeps an already selected request open after restoring a Send tab', () => {
+  const { context, elements, tab } = createHarness();
+  context.document.querySelector = () => null;
+  const selections = [];
+  context.selectRequest = (id, toggle) => selections.push([id, toggle]);
+  context.loadingApi.load({ ...tab('tab-1'), response: { trafficId: 'traffic-a', body: 'ok' } });
+  elements.sendViewInTraffic.onclick();
+  elements.sendViewInTraffic.onclick();
+  assert.deepEqual(selections, [['traffic-a', false], ['traffic-a', false]]);
+});
+
+test('switching Send tabs restores that tab own loading and Abort state', () => {
+  const { context, elements, tab } = createHarness();
   context.loadingApi.load(tab('tab-1'));
   assert.equal(elements.sendBtn.disabled, true);
   assert.equal(elements.sendAbortBtn.style.display, 'inline-flex');

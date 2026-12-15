@@ -234,7 +234,9 @@ test('overlapping failed UI saves restore confirmed settings in either response 
         const older = deferred();
         const newer = deferred();
         let count = 0;
-        tab.context.fetch = async () => (++count === 1 ? older : newer).promise;
+        tab.context.fetch = async (_url, options) => options
+          ? (++count === 1 ? older : newer).promise
+          : settingsResponse(olderSucceeds ? accepted : initial);
         const firstIsHide = setting !== 'filterSafeFonts';
         const olderSave = firstIsHide
           ? tab.context.saveHideTunnelRequests(false)
@@ -267,6 +269,32 @@ test('overlapping failed UI saves restore confirmed settings in either response 
   }
 });
 
+test('overlapping display settings saves reconcile even when the first request applies last', async () => {
+  const state = { hideTunnelRequests: true, filterSafeFonts: false };
+  const tab = createTab(state);
+  const first = deferred();
+  let reads = 0;
+  tab.context.fetch = async (_url, options) => {
+    if (!options) {
+      reads++;
+      return settingsResponse(state);
+    }
+    const change = JSON.parse(options.body);
+    if ('hideTunnelRequests' in change) await first.promise;
+    Object.assign(state, change);
+    return settingsResponse(state);
+  };
+  const pending = tab.context.saveHideTunnelRequests(false);
+  await tab.context.saveFilterSafeFonts(true);
+  assert.equal(reads, 0);
+  first.resolve();
+  await pending;
+  assert.equal(reads, 1);
+  assert.deepEqual(tab.settings(), { hideTunnelRequests: false, filterSafeFonts: true });
+  assert.equal(tab.toggles.hideTunnelRequestsToggle.checked, false);
+  assert.equal(tab.toggles.filterSafeFontsToggle.checked, true);
+});
+
 test('late older save responses cannot overwrite or roll back newer same-tab state', async () => {
   for (const olderResult of ['success', 'failure']) {
     const tab = createTab({ hideTunnelRequests: true, filterSafeFonts: false });
@@ -274,6 +302,7 @@ test('late older save responses cannot overwrite or roll back newer same-tab sta
     const newer = deferred();
     let requestCount = 0;
     tab.context.fetch = async (_url, options) => {
+      if (!options) return settingsResponse(expectedSettings);
       tab.requestBodies.push(JSON.parse(options.body));
       return (++requestCount === 1 ? older : newer).promise;
     };

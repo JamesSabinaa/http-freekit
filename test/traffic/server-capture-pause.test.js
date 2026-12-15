@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import http2 from 'node:http2';
 import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -184,6 +185,99 @@ test('proxy decisions suppress long paused lifecycles and their WebSocket frames
   const startup = fs.readFileSync(path.join(process.cwd(), 'src', 'index.js'), 'utf8');
   assert.match(startup, /onSuppressedRequestCompletion:[\s\S]*api\.onSuppressedTrafficCompletion\(data\)/);
 });
+
+for (const removal of ['deleted', 'evicted']) {
+  test(`paused completion releases tracking for a pending row that was ${removal}`, async t => {
+    const proxy = new ProxyServer(null);
+    const api = new ApiServer(proxy, null, null);
+    proxy.onRequest = data => api.onTrafficEvent(data);
+    const record = { id: 'pending', source: 'proxy', method: 'GET', url: 'http://example.test/' };
+    const key = api._trafficIdentityKey(record.id, 'life');
+    assert.equal(proxy._emitPendingRequest({ ...record }, 'life'), true);
+    if (removal === 'deleted') {
+      const server = http.createServer(api.app);
+      const port = await listen(server);
+      t.after(() => close(server));
+      const result = await requestJson(port, '/api/traffic/pending', { method: 'DELETE' });
+      assert.equal(result.statusCode, 200);
+      assert.equal(api._deletedTrafficIdentities.get(key), Infinity);
+    } else {
+      api.maxTrafficLog = 0;
+      api._trimTrafficLog();
+    }
+    assert.deepEqual(api.trafficLog, []);
+    assert.ok(api._activeTrafficIdentities.has(key));
+    api._setCapturePaused(true);
+    proxy._emitRequestUpdate({ ...record, statusCode: 200 }, 'life');
+    assert.deepEqual(api.trafficLog, []);
+    assert.equal(api._pendingTrafficIds.size, 0);
+    assert.equal(api._pendingTrafficLifecycles.size, 0);
+    assert.equal(api._activeTrafficIdentities.size, 0);
+    assert.equal(proxy._pendingTrafficLogDecisions.size, 0);
+    if (removal === 'deleted') {
+      assert.ok(Number.isFinite(api._deletedTrafficIdentities.get(key)));
+      api._pruneDeletedTrafficIdentities(Number.MAX_SAFE_INTEGER);
+      assert.equal(api._deletedTrafficIdentities.size, 0);
+    }
+  });
+}
+
+for (const ingress of ['HTTP/1', 'HTTP/2']) {
+  test(`${ingress} streaming retains a paused admission decision through response headers`, { timeout: 10000 }, async t => {
+    const proxy = new ProxyServer(null);
+    const api = new ApiServer(proxy, null, null);
+    let admissions = 0;
+    proxy.onRequest = data => {
+      if (data._pending) admissions++;
+      return api.onTrafficEvent(data);
+    };
+    const origin = http.createServer((request, response) => {
+      if (request.url === '/resume') api._setCapturePaused(false);
+      response.end('"ok"');
+    });
+    const authority = '127.0.0.1:' + await listen(origin);
+    const server = ingress === 'HTTP/1' ? http.createServer() : http2.createServer();
+    if (ingress === 'HTTP/1') {
+      server.on('request', (clientReq, clientRes) => {
+        proxy._streamH1Exchange({
+          clientReq, clientRes, targetUrl: new URL(clientReq.url, 'http://' + authority),
+          requestId: clientReq.url, startTime: Date.now(), captureProtocol: 'http'
+        });
+      });
+    } else {
+      server.on('stream', (stream, headers) => {
+        stream.pause();
+        const path = headers[':path'];
+        proxy._streamH2Exchange({
+          stream, method: 'GET', fullUrl: 'http://' + authority + path, authority,
+          path, requestHeaders: {}, requestId: path, startTime: Date.now()
+        });
+      });
+    }
+    const port = await listen(server);
+    const client = ingress === 'HTTP/2' ? http2.connect('http://127.0.0.1:' + port) : null;
+    t.after(async () => {
+      client?.destroy();
+      await close(server);
+      await close(origin);
+    });
+    for (const path of ['/paused', '/resume']) {
+      api._setCapturePaused(true);
+      if (client) {
+        const request = client.request({ ':path': path });
+        let body = '';
+        for await (const chunk of request) body += chunk;
+        assert.equal(body, '"ok"');
+      } else {
+        assert.equal((await requestJson(port, path)).body, 'ok');
+      }
+      assert.equal(proxy._pendingTrafficLogDecisions.size, 0);
+      assert.deepEqual(api.trafficLog, []);
+      assert.equal(api._activeTrafficIdentities.size, 0);
+    }
+    assert.equal(admissions, 2);
+  });
+}
 
 test('capture state API validates, applies, and broadcasts one shared state', async t => {
   const api = createApi();

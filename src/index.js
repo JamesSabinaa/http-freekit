@@ -25,7 +25,7 @@ import { restoreSavedTlsFingerprintSetting } from './proxy/tls-fingerprint-confi
 import { startWithValidatedApiPort } from './startup-config.js';
 import { restoreSavedRuleSettings } from './startup-rule-restoration.js';
 import { restoreSavedApiSpecs } from './startup-api-spec-restoration.js';
-import { resolveProxyBindAddress } from './interceptors/proxy-bind-reachability.js';
+import { formatProxyAuthority, getLocalProxyHost, resolveProxyBindAddress } from './interceptors/proxy-bind-reachability.js';
 import { reportDesktopApiPortInUse } from './desktop-startup-ipc.js';
 import { applyManualSystemCaTrustAcknowledgement } from './proxy/manual-system-ca-trust.js';
 
@@ -260,7 +260,8 @@ async function initializeApplication(apiPort) {
 
   console.log('');
   console.log('  ┌─────────────────────────────────────┐');
-  const proxyStr = `http://127.0.0.1:${proxy.port}`;
+  const proxyAddress = formatProxyAuthority(getLocalProxyHost(proxy.bindHost), proxy.port);
+  const proxyStr = `http://${proxyAddress}`;
   const uiStr = `http://127.0.0.1:${apiPort}`;
   const apiStr = `http://127.0.0.1:${apiPort}/api`;
   const mcpStr = mcpEnabled ? `http://127.0.0.1:${apiPort}/mcp/sse` : 'Disabled';
@@ -270,7 +271,7 @@ async function initializeApplication(apiPort) {
   console.log(`  │  MCP:    ${mcpStr.padEnd(26)}│`);
   console.log('  └─────────────────────────────────────┘');
   console.log('');
-  console.log('  Configure your browser/app to use proxy: 127.0.0.1:' + proxy.port);
+  console.log('  Configure your browser/app to use proxy: ' + proxyAddress);
   console.log('  Or use the Intercept tab in the UI to launch a pre-configured browser.');
   console.log('');
   console.log('  Press Ctrl+C to stop.');

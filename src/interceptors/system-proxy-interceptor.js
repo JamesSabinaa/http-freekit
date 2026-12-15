@@ -209,6 +209,18 @@ if (![FreeKitWinInet]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0))
 `);
   }
 
+  async _readConnectionAutoDetect() {
+    const output = await this._execRegistry(['query', INTERNET_SETTINGS_KEY + '\\Connections'], {
+      encoding: 'utf8', timeout: 5000, windowsHide: true
+    });
+    const row = output.match(/^[ \t]*DefaultConnectionSettings[ \t]+(.*)$/im);
+    if (!row) return null;
+    // WinINet stores the flags DWORD after the version and revision DWORDs.
+    const binary = row[1].match(/^REG_BINARY[ \t]+((?:[0-9a-f]{2}){12,})\s*$/i);
+    if (!binary) throw new Error('Invalid WinINet DefaultConnectionSettings');
+    return (Buffer.from(binary[1], 'hex').readUInt32LE(8) & 0x08) !== 0;
+  }
+
   async _readCurrentSettings() {
     const output = await this._execRegistry(['query', INTERNET_SETTINGS_KEY], {
       encoding: 'utf8',
@@ -219,6 +231,12 @@ if (![FreeKitWinInet]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0))
     const overrideMatch = output.match(/^[ \t]*ProxyOverride[ \t]+REG_SZ(?:[ \t]+(.*))?$/im);
     const autoConfigUrlMatch = output.match(/^[ \t]*AutoConfigURL[ \t]+REG_SZ(?:[ \t]+(.*))?$/im);
     const autoDetectMatch = output.match(/^\s*AutoDetect\s+REG_DWORD\s+(\S+)/im);
+    // WinINet can consume the temporary DWORD on refresh. Compare effective
+    // values across activation, Stop and recovery even after that happens.
+    let autoDetect = autoDetectMatch ? parseInt(autoDetectMatch[1], 0) !== 0 : null;
+    if (autoDetect === null && /\\Internet Settings\\Connections\s*$/im.test(output)) {
+      autoDetect = await this._readConnectionAutoDetect();
+    }
     return {
       enabled: enabledMatch ? parseInt(enabledMatch[1], 0) !== 0 : false,
       server: serverMatch ? (serverMatch[1] || '').trim() : null,
@@ -226,7 +244,7 @@ if (![FreeKitWinInet]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0))
       // that must be recreated exactly during restoration.
       override: overrideMatch ? (overrideMatch[1] || '').trim() : null,
       autoConfigUrl: autoConfigUrlMatch ? (autoConfigUrlMatch[1] || '').trim() : null,
-      autoDetect: autoDetectMatch ? parseInt(autoDetectMatch[1], 0) !== 0 : null
+      autoDetect
     };
   }
 

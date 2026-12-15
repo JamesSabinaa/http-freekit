@@ -105,6 +105,21 @@ test('System Proxy cleanup ownership exposes Stop even when activation is unavai
   assert.match(primaryButtonHtml(clean), /Start intercepting/);
 });
 
+test('inactive browsers with pending cleanup offer Stop even when a download is available', () => {
+  for (const id of ['chrome', 'existing-chrome', 'firefox']) {
+    const calls = [];
+    const [card] = renderCards({
+      interceptorOverrides: { id, active: false, cleanupPending: true, activable: false },
+      toggleInterceptor: (...args) => calls.push(args)
+    });
+    assert.match(card.innerHTML, /Cleanup pending/);
+    assert.match(card.innerHTML, /class="intercept-card-stop"/);
+    assert.match(primaryButtonHtml(card), /Stop intercepting/);
+    card.primaryAction.onclick();
+    assert.deepEqual(calls, [[id, true]]);
+  }
+});
+
 test('installed Firefox with missing certificate prerequisites offers guidance instead of download', () => {
   const [blocked] = renderCards({ interceptorOverrides: {
     id: 'firefox', name: 'Firefox', active: false, activable: false,

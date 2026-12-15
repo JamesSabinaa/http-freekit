@@ -590,6 +590,25 @@ test('renderer surfaces global proxy bind errors without disabling companion act
   assert.doesNotMatch(container.innerHTML, /class="android-device-activate" disabled/);
 });
 
+test('startup summary and browser instructions advertise the local proxy address', () => {
+  const source = fs.readFileSync(new URL('../../../src/index.js', import.meta.url), 'utf8');
+  const summary = source.slice(source.indexOf('const proxyAddress ='), source.indexOf('// Graceful shutdown'));
+  for (const [bindHost, address] of [
+    ['127.0.0.2', '127.0.0.2:8081'],
+    ['0.0.0.0', '127.0.0.1:8081'],
+    ['::', '[::1]:8081'],
+    ['2001:db8::1', '[2001:db8::1]:8081']
+  ]) {
+    const lines = [];
+    vm.runInNewContext(summary, {
+      formatProxyAuthority, getLocalProxyHost, proxy: { bindHost, port: 8081 },
+      apiPort: 8001, mcpEnabled: false, console: { log: line => lines.push(line) }
+    });
+    assert.ok(lines.some(line => line.includes('Proxy:  http://' + address)));
+    assert.ok(lines.includes('  Configure your browser/app to use proxy: ' + address));
+  }
+});
+
 test('startup resolves the override once and passes it to proxy and interceptors', () => {
   const source = fs.readFileSync(new URL('../../../src/index.js', import.meta.url), 'utf8');
   const configuredBind = source.indexOf('const configuredProxyBindHost = process.env.PROXY_BIND_HOST ||');

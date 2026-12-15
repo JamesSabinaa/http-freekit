@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { SystemProxyInterceptor } from '../../src/interceptors/system-proxy-interceptor.js';
+import { AndroidAdbInterceptor } from '../../src/interceptors/android-adb-interceptor.js';
 
 import {
   cleanupWindowsInstallation,
@@ -73,6 +74,32 @@ test('uninstall recovers interrupted WinINET and WinHTTP activation before remov
   assert.equal(fs.existsSync(dataDir), false);
 });
 
+test('uninstall preserves Android recovery until Stop succeeds after reconnect', async t => {
+  const { dataDir, state, options } = await interruptedProxyFixture(t);
+  const journal = new AndroidAdbInterceptor({ dataDir }).recoveryFile;
+  const contents = JSON.stringify({ version: 6, devices: [{
+    serial: 'test-device', mode: 'global-proxy', previousProxy: 'corporate.proxy:8888',
+    hostIp: '192.0.2.10', proxyPort: 8080, manualCaRemovalRequired: false,
+    remoteCertPath: '/data/local/tmp/http-freekit-ca.pem'
+  }] });
+  fs.writeFileSync(journal, contents);
+  await assert.rejects(cleanupWindowsInstallation(dataDir, options), /Android.*reconnect.*Stop/i);
+  assert.equal(fs.readFileSync(journal, 'utf8'), contents);
+  assert.equal(state.certificates.length, 0);
+
+  const recovered = new AndroidAdbInterceptor({ dataDir });
+  let restored;
+  recovered._cleanupActivatedDevice = async (serial, info) => {
+    restored = info.previousProxy;
+    return true;
+  };
+  await recovered.deactivate();
+  assert.equal(restored, 'corporate.proxy:8888');
+  assert.equal(fs.existsSync(journal), false);
+  assert.equal((await cleanupWindowsInstallation(dataDir, options)).removed, true);
+  assert.equal(state.certificates.length, 1);
+});
+
 test('uninstall preserves newer external proxy settings without restoration writes', async t => {
   const { dataDir, state, options } = await interruptedProxyFixture(t);
   state.winInet.server = 'new-owner.example:9090';
@@ -109,6 +136,20 @@ test('malformed proxy journals prevent deletion even when other recovery succeed
   assert.equal(fs.readFileSync(active.recoveryFile, 'utf8'), '{invalid');
   assert.equal(state.certificates.length, 0);
   assert.equal(fs.existsSync(dataDir), true);
+});
+
+test('uninstall CLI signals Android recovery even for an unreadable journal', {
+  skip: process.platform !== 'win32'
+}, t => {
+  const dataDir = createDataDirectory(t);
+  const journal = path.join(dataDir, 'android-adb-global-proxy-recovery.json');
+  fs.writeFileSync(journal, '{invalid');
+  const result = spawnSync(process.execPath, ['src/windows-uninstall-cleanup.js', dataDir], {
+    encoding: 'utf8', windowsHide: true, timeout: 10000
+  });
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /Android recovery is incomplete/);
+  assert.equal(fs.readFileSync(journal, 'utf8'), '{invalid');
 });
 
 test('uninstall CLI exits unsuccessfully and retains malformed proxy recovery data', {
@@ -195,6 +236,7 @@ test('NSIS runs cleanup only for a true uninstall and retains updater replacemen
   assert.match(include, /windows-uninstall-cleanup\.js/);
   assert.match(include, /\$APPDATA\\http-freekit\\data/);
   assert.match(include, /\$\{if\} \$0 != 0[\s\S]*Abort /);
+  assert.match(include, /\$\{if\} \$0 == 2\s+Abort "Android.*Reconnect.*Stop/);
   const template = fs.readFileSync('node_modules/app-builder-lib/templates/nsis/uninstaller.nsh', 'utf8');
   assert.match(template, /!insertmacro customUnInstall[\s\S]*# delete the installed files/);
 });

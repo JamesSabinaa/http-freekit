@@ -209,6 +209,26 @@ test('existing collisions remap without consuming a later stable batch ID', asyn
   assert.deepEqual(generatedCandidates, []);
 });
 
+test('importing an evicted pending snapshot keeps it independent of the live completion', async t => {
+  const { api, port } = await createApi(t, 2);
+  const live = { ...traffic('live', '/active'), trafficLifecycleId: 'live-lifecycle' };
+  api.onTrafficEvent({ ...live, _pending: true, statusCode: null });
+  const snapshot = await requestJson(port, 'GET', '/api/traffic/export');
+  assert.equal(snapshot.statusCode, 200);
+  assert.equal(snapshot.body.requests.length, 1);
+  api.onTrafficEvent(traffic('other-1', '/first'));
+  api.onTrafficEvent(traffic('other-2', '/second'));
+  assert.equal((await getTraffic(port, live.id)).statusCode, 404);
+
+  const response = await importTraffic(port, snapshot.body.requests);
+  assert.equal(response.statusCode, 200, response.body.error);
+  const importedId = api.trafficLog.at(-1).id;
+  assert.notEqual(importedId, live.id);
+  api.onTrafficEvent({ ...live, _update: true, statusCode: 201, responseBody: 'live-result' });
+  assert.equal((await getTraffic(port, importedId)).body.statusCode, null);
+  assert.equal((await getTraffic(port, live.id)).body.responseBody, 'live-result');
+});
+
 test('capped imports keep every retained record independently addressable', async t => {
   const { api, port } = await createApi(t, 3);
   api.trafficLog.push(

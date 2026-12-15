@@ -1372,7 +1372,7 @@ export class ProxyServer {
     bufferedRequestBody = null,
     bufferedRequestTrailers = {},
     trafficLifecycleId = uuidv4(),
-    pendingEmitted = false,
+    pendingEmitted,
     requestProvenance = {}
   }) {
     const connectRoute = this._connectRoutes.get(clientReq);
@@ -1490,7 +1490,8 @@ export class ProxyServer {
       };
     };
     const emitPending = () => {
-      if (pendingEmitted) return;
+      // A false decision suppresses the entire lifecycle, even after Resume.
+      if (pendingEmitted !== undefined) return;
       pendingEmitted = this._emitPendingRequest(baseRecord(), trafficLifecycleId);
     };
     const emitCompletedUpload = () => {
@@ -1569,7 +1570,9 @@ export class ProxyServer {
         request.end();
         return;
       }
-      if (Object.keys(trailers).length > 0) request.addTrailers(trailers);
+      const hasTrailers = Object.keys(trailers).length > 0;
+      if (requestTrailerNames.length || hasTrailers) request.useChunkedEncodingByDefault = true;
+      if (hasTrailers) request.addTrailers(trailers);
       request.end();
     };
     const maybeFinalize = () => {
@@ -1993,6 +1996,9 @@ export class ProxyServer {
         captureRequestChunk(chunk);
         resetH2IdleTimer();
         if (!activeRequest || activeRequest.destroyed || activeRequest.writableEnded) return;
+        // Incoming Transfer-Encoding is hop-by-hop. Once bytes arrive, even
+        // GET and DELETE need framing if there is no outgoing Content-Length.
+        if (activeProtocol === 'h1') activeRequest.useChunkedEncodingByDefault = true;
         if (!activeRequest.write(chunk)) {
           clientReq.pause();
           const request = activeRequest;
@@ -2080,7 +2086,7 @@ export class ProxyServer {
     bufferedRequestBody = null,
     bufferedRequestTrailers = {},
     trafficLifecycleId = uuidv4(),
-    pendingEmitted = false,
+    pendingEmitted,
     requestProvenance = {}
   }) {
     const connectRoute = this._connectRoutes.get(stream);
@@ -2185,7 +2191,8 @@ export class ProxyServer {
       };
     };
     const emitPending = () => {
-      if (pendingEmitted) return;
+      // A false decision suppresses the entire lifecycle, even after Resume.
+      if (pendingEmitted !== undefined) return;
       pendingEmitted = this._emitPendingRequest(baseRecord(), trafficLifecycleId);
     };
     const emitCompletedUpload = () => {
@@ -2510,12 +2517,19 @@ export class ProxyServer {
       activeRequest = request;
       request._upstreamProxyGeneration = proxyGeneration;
       request._usedUpstreamProxy = usedUpstreamProxy;
+      const isCurrentAttempt = () => activeRequest === request && !finalized && !downstream.aborted;
+      const retry = () => {
+        // Retire this attempt before destruction can dispatch any late events.
+        activeRequest = null;
+        request.destroy();
+        startH1(attempt + 1, true);
+      };
       request.on('information', info => {
-        if (!downstream.aborted) this._forwardH2Informational(stream, info);
+        if (isCurrentAttempt()) this._forwardH2Informational(stream, info);
       });
       this._configureUpstreamRequest(request);
       request.once('response', async proxyRes => {
-        if (finalized || downstream.aborted) {
+        if (!isCurrentAttempt()) {
           proxyRes.destroy();
           return;
         }
@@ -2529,14 +2543,14 @@ export class ProxyServer {
             url: fullUrl,
             host: authority
           });
-          if (shouldRetry && !finalized && !downstream.aborted) {
-            proxyRes.resume();
-            startH1(attempt + 1, true);
+          if (!isCurrentAttempt()) {
+            proxyRes.destroy();
             return;
           }
+          if (shouldRetry) return retry();
         }
         this._forwardUpstreamResponseErrors(proxyRes, request, error => {
-          failOrDefer(error, request);
+          if (isCurrentAttempt()) failOrDefer(error, request);
         });
         beginResponse({
           request,
@@ -2555,7 +2569,7 @@ export class ProxyServer {
         });
       });
       request.once('error', async error => {
-        if (finalized || downstream.aborted) return;
+        if (!isCurrentAttempt()) return;
         if (!requestEnded && !responseMetadata) {
           failOrDefer(error, request);
           return;
@@ -2569,10 +2583,8 @@ export class ProxyServer {
             url: fullUrl,
             host: authority
           });
-          if (shouldRetry && !finalized && !downstream.aborted) {
-            startH1(attempt + 1, true);
-            return;
-          }
+          if (!isCurrentAttempt()) return;
+          if (shouldRetry) return retry();
         }
         fail(error, request);
       });
@@ -2909,6 +2921,8 @@ export class ProxyServer {
       }
     }
     if (hasTrailers) request.setHeader('trailer', Object.keys(cleanTrailers).join(', '));
+    // Buffered rewrites and retries may also have lost their original length.
+    if (body?.length || hasTrailers) request.useChunkedEncodingByDefault = true;
     if (body?.length) request.write(body);
     if (hasTrailers) request.addTrailers(cleanTrailers);
     request.end();
@@ -4391,10 +4405,12 @@ export class ProxyServer {
     socket.once('close', onDownstreamClose);
 
     let responseStr = `HTTP/1.1 ${proxyRes.statusCode} ${proxyRes.statusMessage || ''}\r\n`;
+    // Both body paths end this socket, regardless of upstream persistence.
     for (let i = 0; i < proxyRes.rawHeaders.length; i += 2) {
+      if (/^(connection|keep-alive|proxy-connection)$/i.test(proxyRes.rawHeaders[i])) continue;
       responseStr += `${proxyRes.rawHeaders[i]}: ${proxyRes.rawHeaders[i + 1]}\r\n`;
     }
-    responseStr += '\r\n';
+    responseStr += 'Connection: close\r\n\r\n';
     socket.write(responseStr);
     if (!reserializeChunked) proxyRes.pipe(socket);
   }
@@ -5124,7 +5140,7 @@ export class ProxyServer {
       let body = this._concatBody(requestBody);
       let breakpointBodyModified = false;
       let transformedRequestHeaders = false;
-      let pendingEmitted = false;
+      let pendingEmitted;
       let matcherBody = this._requestBodyForMatching(body, clientReq.headers);
       const matcherHeaders = this._rawHeadersToObject(clientReq.rawHeaders, {
         stripUpstreamHeaders: false
@@ -5198,6 +5214,7 @@ export class ProxyServer {
           && !mockBreakpointPhase && !mockTransformAction) {
         await this._serveMockResponse(
           requestId, clientReq, clientRes, targetUrl, body, mockRule, startTime, {
+            protocol: targetUrl.protocol === 'https:' ? 'https' : 'http',
             downstream,
             webhookPreparation,
             preStepsApplied: true,
@@ -5288,7 +5305,7 @@ export class ProxyServer {
           transformedRequestHeaders = true;
         }
         if (Object.prototype.hasOwnProperty.call(modifications, 'body')) {
-          body = Buffer.from(String(modifications.body || ''));
+          body = Buffer.from(modifications.body, modifications.bodyEncoding);
           this._setDecodedBodyContentLength(clientReq.headers, body.length);
           breakpointBodyModified = true;
         }
@@ -5398,7 +5415,7 @@ export class ProxyServer {
 
       // Emit pending request immediately so it appears in the UI. A request
       // breakpoint already created this lifecycle before it paused.
-      if (!pendingEmitted) {
+      if (pendingEmitted === undefined) {
         pendingEmitted = this._emitPendingRequest({
           id: requestId, protocol: captureProtocol, method: clientReq.method, url: targetUrl.href,
           host: targetUrl.hostname, path: targetUrl.pathname + targetUrl.search,
@@ -6610,7 +6627,7 @@ export class ProxyServer {
             transformedRequestHeaders = true;
           }
           if (Object.prototype.hasOwnProperty.call(modifications, 'body')) {
-            body = Buffer.from(String(modifications.body || ''));
+            body = Buffer.from(modifications.body, modifications.bodyEncoding);
             this._setDecodedBodyContentLength(req.headers, body.length);
             breakpointBodyModified = true;
           }
@@ -7322,7 +7339,7 @@ export class ProxyServer {
           }
           if (modifications.headers) reqHeaders = { ...modifications.headers };
           if (Object.prototype.hasOwnProperty.call(modifications, 'body')) {
-            body = Buffer.from(String(modifications.body || ''));
+            body = Buffer.from(modifications.body, modifications.bodyEncoding);
             this._setDecodedBodyContentLength(reqHeaders, body.length);
             breakpointBodyModified = true;
           }
@@ -7928,7 +7945,7 @@ export class ProxyServer {
             transformedRequestHeaders = true;
           }
           if (Object.prototype.hasOwnProperty.call(modifications, 'body')) {
-            body = Buffer.from(String(modifications.body || ''));
+            body = Buffer.from(modifications.body, modifications.bodyEncoding);
             this._setDecodedBodyContentLength(req.headers, body.length);
             breakpointBodyModified = true;
           }
@@ -11538,6 +11555,16 @@ export class ProxyServer {
         && typeof modifications.body !== 'string') {
       return 'Breakpoint body must be a string';
     }
+    if (modifications.bodyEncoding !== undefined) {
+      if (modifications.bodyEncoding !== 'utf8' && modifications.bodyEncoding !== 'base64') {
+        return 'Breakpoint bodyEncoding must be utf8 or base64';
+      }
+      if (modifications.bodyEncoding === 'base64' &&
+          (typeof modifications.body !== 'string' ||
+           Buffer.from(modifications.body, 'base64').toString('base64') !== modifications.body)) {
+        return 'Breakpoint body must contain valid base64';
+      }
+    }
     return null;
   }
 
@@ -11806,7 +11833,7 @@ export class ProxyServer {
     const requestedStatus = Number(modifications.status ?? modifications.statusCode);
     const bodyModified = Object.prototype.hasOwnProperty.call(modifications, 'body');
     const finalBody = bodyModified
-      ? Buffer.from(String(modifications.body ?? ''))
+      ? Buffer.from(modifications.body, modifications.bodyEncoding)
       : responseBody;
     const finalHeaders = modifications.headers && typeof modifications.headers === 'object'
       ? { ...modifications.headers }

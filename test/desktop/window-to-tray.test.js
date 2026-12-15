@@ -54,6 +54,7 @@ function activationHarness(window, { ready = true, port = 8000 } = {}) {
   const app = new EventEmitter();
   const context = vm.createContext({
     app, hasSingleInstanceLock: true, apiPort: port, mainWindow: window,
+    serverReady: port !== null, isShuttingDown: false,
     mainWindowReadyToShow: ready, showMainWindowWhenReady: false,
     showTrayWindow, createCalls: 0,
     createWindow() { context.createCalls++; }
@@ -102,6 +103,8 @@ test('Dock activation creates missing or destroyed windows only after server sta
     context.app.emit('activate');
     assert.equal(context.createCalls, 1);
     const starting = activationHarness(window, { port: null });
+    starting.app.emit('activate');
+    starting.apiPort = 8000;
     starting.app.emit('activate');
     assert.equal(starting.createCalls, 0);
   }

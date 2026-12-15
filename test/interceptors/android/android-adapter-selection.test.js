@@ -160,6 +160,7 @@ function rendererHarness(metadata, fetchImpl = async () => assert.fail('unexpect
     },
     beginInterceptorOperation: () => ({ id: 'android-adb' }),
     isCurrentInterceptorOperation: () => true,
+    refreshInterceptorInventory: async () => {},
     filterInterceptors: () => {},
     renderConnectedSources: () => {},
     toast: (message, type) => toasts.push({ message, type }),

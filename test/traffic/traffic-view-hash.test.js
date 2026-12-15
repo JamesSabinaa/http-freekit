@@ -148,6 +148,7 @@ function createWsReaderHarness(hash, id, preload = true) {
     loadMockRules: () => Promise.resolve(),
     ensureDefaultMockRules: noop,
     loadBreakpointRules: noop,
+    updateBreakpointBanner: noop,
     loadUpstreamProxy: noop,
     loadBottingToolsProxyProviders: noop,
     loadAutoRotateProxyOnError: noop,
@@ -172,6 +173,46 @@ function createWsReaderHarness(hash, id, preload = true) {
   ].join('\n'), context);
   return { context, selected, timeouts };
 }
+
+test('the footer follows the advertised proxy address on each WebSocket init', () => {
+  const { context } = createWsReaderHarness('#/traffic', null, false);
+  const footer = {};
+  context.document.getElementById = id => id === 'proxyPortDisplay' ? footer : null;
+  for (const proxyAddress of ['127.0.0.2:8081', '[::1]:8081']) {
+    context.handleWsMessage({ type: 'init', proxyPort: 8081, proxyAddress });
+    assert.equal(footer.textContent, proxyAddress);
+  }
+  context.readInitialHash();
+  assert.equal(footer.textContent, '127.0.0.1:8000');
+});
+
+test('each WebSocket init reconciles the breakpoint banner after missed pauses and resumes', async () => {
+  const { context } = createWsReaderHarness('#/traffic', null, false);
+  const elements = {
+    breakpointBanner: { style: { display: 'none' } },
+    breakpointBannerText: { textContent: '' }
+  };
+  let pending = [{ id: 'paused' }];
+  const urls = [];
+  context.document.getElementById = id => elements[id] || null;
+  context.API_BASE = '';
+  context.fetch = async url => {
+    urls.push(url);
+    return { json: async () => ({ pending }) };
+  };
+  vm.runInContext(extract('let breakpointBannerGeneration = 0;', 'async function resumeAllBreakpoints'), context);
+
+  context.readInitialHash();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(elements.breakpointBanner.style.display, 'flex');
+  assert.equal(elements.breakpointBannerText.textContent, '1 request paused');
+
+  pending = [];
+  context.readInitialHash();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(elements.breakpointBanner.style.display, 'none');
+  assert.deepEqual(urls, ['/api/breakpoints/pending', '/api/breakpoints/pending']);
+});
 
 function createNavigationHarness(hash, id) {
   const selected = [];

@@ -49,12 +49,14 @@ function createHarness(target, fetch) {
     },
     renderAndroidConfig: () => { renders++; },
     renderJvmConfig: () => { renders++; },
+    filterInterceptors: () => { renders++; },
     updateAndroidInterceptorFromMetadata: () => {},
     renderConnectedSources: () => {},
     toast: (message, type) => toasts.push({ message, type })
   };
   vm.createContext(context);
   vm.runInContext(`
+    let interceptorStateGeneration = 0;
     ${source.slice(stateStart, stateEnd)}
     ${source.slice(androidStart, androidEnd)}
     ${source.slice(jvmStart, jvmEnd)}
@@ -74,6 +76,20 @@ function createHarness(target, fetch) {
     }
   };
 }
+
+test('JVM refresh removes exited processes from card and connected source state', async () => {
+  const harness = createHarness(targets[1], async () => jsonResponse({
+    success: true, metadata: { processes: [], activatedProcesses: [] }
+  }));
+  const { context } = harness;
+  vm.runInContext("allInterceptors = [{id:'jvm', active:true, interceptionActive:true}]", context);
+  let connected;
+  context.renderConnectedSources = list => { connected = list.filter(item => item.active); };
+  await context.refreshJvmProcesses();
+  assert.equal(connected.length, 0);
+  assert.equal(vm.runInContext('allInterceptors[0].interceptionActive', context), false);
+  assert.equal(harness.renders, 1);
+});
 
 for (const target of targets) {
   test(`${target.id} refresh replaces lists only after a confirmed success`, async () => {

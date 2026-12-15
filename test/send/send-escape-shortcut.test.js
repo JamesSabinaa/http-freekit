@@ -89,6 +89,36 @@ function createHarness({ sendPanelActive = true } = {}) {
   return { api: context.escapeApi, context, pressEscape, state };
 }
 
+test('Ctrl/Cmd+Enter sends once from Send controls and respects editor handling', () => {
+  const { context, state } = createHarness();
+  let sends = 0;
+  context.sendRequest = () => sends++;
+  const press = (target, modifiers = {}) => {
+    context.document.activeElement = target;
+    const event = {
+      key: 'Enter', ctrlKey: true, target, ...modifiers,
+      preventDefault() { this.defaultPrevented = true; }
+    };
+    state.keydown(event);
+    return event.defaultPrevented;
+  };
+  assert.doesNotMatch(html.match(/<input type="url" id="sendUrl"[^>]*>/)[0], /onkeydown/);
+  for (const id of ['sendUrl', 'sendMethod', 'headerValue', 'formValue', 'panel-send']) {
+    const before = sends;
+    assert.equal(press({ id, tagName: id === 'panel-send' ? 'DIV' : 'INPUT' }), true);
+    assert.equal(sends, before + 1);
+  }
+  const input = { tagName: 'INPUT' };
+  assert.equal(press(input, { ctrlKey: false, metaKey: true }), true);
+  press(input, { ctrlKey: false });
+  press(input, { defaultPrevented: true });
+  press(input, { isComposing: true });
+  press({ tagName: 'TEXTAREA', closest: selector => selector === '.monaco-editor' });
+  context.document.getElementById = () => null;
+  press(input);
+  assert.equal(sends, 6);
+});
+
 test('document Escape aborts once from every representative non-Monaco Send target', () => {
   const targets = [
     { id: 'sendUrl', tagName: 'INPUT' },

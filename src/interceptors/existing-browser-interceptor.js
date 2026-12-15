@@ -239,16 +239,21 @@ export class ExistingBrowserInterceptor {
       this.active = true;
       return true;
     }
+    const wasActive = this.active;
+    const wasPending = this.cleanupPending;
     try {
       if (this.process?.pid === ownership.pid) this.process = null;
       this._clearOwnership(ownership);
-      this.active = false;
-      return false;
     } catch (error) {
       this.recoveryJournalError = error;
-      this.active = true;
-      return true;
+      this.active = false;
+      if (!wasPending) this._emitStatus('cleanup-failed', { pid: ownership.pid, error: error.message });
+      return false;
     }
+    this.active = false;
+    if (wasActive) this._emitStatus('exited', { pid: ownership.pid });
+    else if (wasPending) this._emitStatus('inactive', { pid: ownership.pid });
+    return false;
   }
 
   async _captureLaunchedOwnership(launchedProcess, browserPath) {
@@ -640,6 +645,10 @@ export class ExistingBrowserInterceptor {
     }
   }
 
+  get cleanupPending() {
+    return !this.active && Boolean(this.ownership && this.recoveryJournalError);
+  }
+
   _emitStatus(reason, extra = {}) {
     if (typeof this.onStatusChange !== 'function') return;
     this.onStatusChange({
@@ -647,6 +656,7 @@ export class ExistingBrowserInterceptor {
       name: this.name,
       type: this.browserType,
       active: this.active,
+      cleanupPending: this.cleanupPending,
       pid: this.process?.pid || this.ownership?.pid || null,
       reason,
       ...extra
@@ -659,6 +669,7 @@ export class ExistingBrowserInterceptor {
       name: this.name,
       type: this.browserType,
       active: this.active,
+      cleanupPending: this.cleanupPending,
       pid: this.process?.pid || this.ownership?.pid || null
     };
   }

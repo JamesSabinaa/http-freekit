@@ -764,7 +764,7 @@ test('Send API decodes canonical base64 and rejects malformed encodings before o
   assert.equal(receivedBodies.length, 2);
 });
 
-test('Resend preserves empty-name URL-encoded fields through raw Send and export', async t => {
+test('Resend preserves URL-encoded bytes and charset through Send and export', async t => {
   const received = [];
   const origin = http.createServer(async (request, response) => {
     const chunks = [];
@@ -779,13 +779,21 @@ test('Resend preserves empty-name URL-encoded fields through raw Send and export
   await proxy.start();
   await api.start();
   t.after(async () => { await api.stop(); await proxy.stop(); await close(origin); });
-  for (const body of ['=alpha&name=beta', 'name=beta&=one&=two', '=', '=a%20b&name=%2f', 'name=beta']) {
+  for (const [body, suffix = '', mode = 'raw'] of [
+    ['=alpha&name=beta'], ['name=beta&=one&=two'], ['='], ['=a%20b&name=%2f'],
+    ['sig=%2f&space=%20&tilde=~&literal=%41'],
+    ['q=%E9', '; charset=iso-8859-1'],
+    ['q=plain', '; charset="ISO-8859-1"'],
+    ['name=beta', '', 'urlencoded'],
+    ['q=%C3%A9', '; charset=UTF-8', 'urlencoded']
+  ]) {
+    const type = 'application/x-www-form-urlencoded' + suffix;
     const { tab } = resendRequest({
-      id: 'empty-name', method: 'POST', url: `http://127.0.0.1:${port}/`,
+      id: 'form', method: 'POST', url: `http://127.0.0.1:${port}/`,
       requestBody: body, requestBodyEncoding: 'utf8',
-      requestHeaders: { 'content-type': 'application/x-www-form-urlencoded' }
+      requestHeaders: { 'content-type': type }
     });
-    assert.equal(tab.bodyType, body === 'name=beta' ? 'urlencoded' : 'raw');
+    assert.equal(tab.bodyType, mode);
     if (tab.bodyType === 'raw') assert.equal(tab.urlEncodedFields.length, 0);
     const prepared = await prepareTab(tab, headerRowsToObject(tab.headers));
     assert.equal(prepared.payload.body, body);
@@ -795,7 +803,7 @@ test('Resend preserves empty-name URL-encoded fields through raw Send and export
     });
     assert.equal(result.statusCode, 200);
     assert.deepEqual(received.at(-1).body, Buffer.from(body));
-    assert.equal(received.at(-1).type, 'application/x-www-form-urlencoded');
+    assert.equal(received.at(-1).type, type);
     const snippet = generateExportSnippet(currentExportRequest(tab), 'curl');
     assert.ok(snippet.includes(body), snippet);
   }

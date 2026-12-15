@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -198,4 +199,41 @@ test('startup wiring marks direct and queued launch links for failure recovery',
   assert.match(startup, /createWindow\(\{ showOnReady: !launchedFromDeepLink \}\)/);
   assert.match(startup, /handleDeepLink\(startupDeepLink, \{ revealWindowOnFailure: launchedFromDeepLink \}\)/);
   assert.match(startup, /flushPendingDeepLinks\(\{ revealWindowOnFailure: launchedFromDeepLink \}\)/);
+});
+
+test('Dock activation waits for backend readiness and shares the startup window', async () => {
+  const app = new EventEmitter();
+  const backend = Promise.withResolvers();
+  const windows = [];
+  let startup;
+  let reveals = 0;
+  app.whenReady = () => ({ then: callback => { startup = callback(); } });
+  app.getPath = () => '/test';
+  const context = {
+    app, hasSingleInstanceLock: true, isShuttingDown: false, mainWindow: null,
+    serverReady: false, apiPort: null, process: { argv: [] }, pendingDeepLinks: [],
+    DesktopPreferences: class {}, registerProtocolHandler() {},
+    startServer() { context.apiPort = 12345; return backend.promise; },
+    findDeepLinkArg() {}, reportProtocolRegistrationFailure() {}, flushPendingDeepLinks() {},
+    createWindow() {
+      windows.push(context.serverReady);
+      context.mainWindow = { isDestroyed: () => false };
+    },
+    showMainWindow() { reveals++; },
+    Menu: { setApplicationMenu() {} }, buildAppMenu() {}, createTray() {}, initAutoUpdater() {},
+    validateSender() {}
+  };
+  vm.runInNewContext(source.slice(source.indexOf('if (hasSingleInstanceLock) app.whenReady()')), context);
+  assert.equal(context.apiPort, 12345);
+  app.emit('activate');
+  assert.deepEqual(windows, []);
+
+  context.serverReady = true;
+  backend.resolve();
+  app.emit('activate');
+  await startup;
+  assert.deepEqual(windows, [true]);
+  app.emit('activate');
+  assert.equal(reveals, 1);
+  assert.deepEqual(windows, [true]);
 });

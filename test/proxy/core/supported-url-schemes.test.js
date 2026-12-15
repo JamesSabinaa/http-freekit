@@ -121,7 +121,7 @@ test('proxy Upgrade rejects unsupported absolute-form schemes before opening a s
   assert.equal(trap.connections, 0);
 });
 
-test('plain proxy forwards absolute-form HTTPS over TLS', { timeout: 20000 }, async t => {
+test('plain proxy forwards and captures absolute-form HTTPS with and without a forward mock', { timeout: 20000 }, async t => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'http-freekit-bug-176-'));
   const ca = new CertificateAuthority(dataDir);
   await ca.initialize();
@@ -133,7 +133,8 @@ test('plain proxy forwards absolute-form HTTPS over TLS', { timeout: 20000 }, as
   });
   const originPort = await listen(origin);
 
-  const proxy = new ProxyServer(ca, { port: 0 });
+  const events = [];
+  const proxy = new ProxyServer(ca, { port: 0, onRequest: event => events.push(event) });
   proxy.setHttpsWhitelist(['127.0.0.1']);
   await proxy.start();
   t.after(async () => {
@@ -150,6 +151,23 @@ test('plain proxy forwards absolute-form HTTPS over TLS', { timeout: 20000 }, as
   assert.equal(response.statusCode, 200);
   assert.equal(response.body, 'secure response');
   assert.equal(originRequests, 1);
+  assert.equal(events.at(-1).protocol, 'https');
+
+  proxy.mockRules = [{
+    enabled: true,
+    matchers: [],
+    action: { type: 'forward', forwardTo: `https://127.0.0.1:${originPort}` }
+  }];
+  for (const protocol of ['https', 'http']) {
+    const url = `${protocol}://example.test/secure`;
+    const forwarded = await requestThroughProxy(proxy.server.address().port, url);
+    assert.deepEqual(forwarded, { statusCode: 200, body: 'secure response' });
+    const capture = events.at(-1);
+    assert.equal(capture.mockResponseSource, 'upstream');
+    assert.equal(capture.url, url);
+    assert.equal(capture.protocol, protocol);
+  }
+  assert.equal(originRequests, 3);
 });
 
 test('mock forward validation rejects unsupported URL schemes before runtime', () => {

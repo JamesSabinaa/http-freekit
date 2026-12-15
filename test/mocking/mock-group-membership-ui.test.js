@@ -143,7 +143,8 @@ test('group markup exposes drop handling and grouped rules expose ungrouping', (
       .replaceAll("'", '&#39;')
       .replaceAll('<', '&lt;')
       .replaceAll('>', '&gt;'),
-    mockDraftRules: new Map(),
+    mockDraftRules: new Map([['draft', { id: 'draft' }]]),
+    mockNewDraftIds: new Set(['draft']),
     mockExpandedRules: new Set(),
     mockEditingRule: null,
     mockEditDraft: null,
@@ -172,6 +173,11 @@ test('group markup exposes drop handling and grouped rules expose ungrouping', (
 
   const groupedRule = context.renderRule({ id: 'nested' });
   const topLevelRule = context.renderRule({ id: 'top-level' });
+  const draft = context.renderRule({ id: 'draft' });
+  assert.match(draft, /draggable="false"/);
+  assert.match(draft, /Save the new rule before reordering/);
+  assert.doesNotMatch(draft, /mock-drag-handle|ondragstart|ondrop/);
+  assert.match(topLevelRule, /draggable="true"/);
   const hostileRule = context.renderRule({ id: 'x" onmouseover="alert(1)' });
   const emptyGroup = context.renderGroup({
     id: 'empty-group',

@@ -2445,6 +2445,9 @@ print(json.dumps({"providers": get_proxy_providers()}))
         const outboundMethod = Object.prototype.hasOwnProperty.call(payload, 'method')
           ? method
           : 'GET';
+        // Send buffers upstream progress, so only its own timers can measure
+        // inactivity between a complete upload and the start of the response.
+        if (req.complete) res.setTimeout(0);
         const result = await this._sendRequest(
           url,
           outboundMethod,
@@ -2453,9 +2456,13 @@ print(json.dumps({"providers": get_proxy_providers()}))
           bodyEncoding === undefined ? 'utf8' : bodyEncoding,
           controller.signal
         );
-        if (!res.destroyed) res.json(result);
+        if (!res.destroyed) {
+          res.setTimeout(this.managementRequestTimeoutMs);
+          res.json(result);
+        }
       } catch (err) {
         if (err.name !== 'AbortError' && !res.destroyed) {
+          res.setTimeout(this.managementRequestTimeoutMs);
           const isInvalidSendPayload = err?.code === 'ERR_INVALID_SEND_BODY' ||
             err?.code === 'ERR_INVALID_SEND_METHOD' ||
             err?.code === 'ERR_INVALID_SEND_URL';
@@ -2525,15 +2532,19 @@ print(json.dumps({"providers": get_proxy_providers()}))
     const limit = Math.max(0, this.maxTrafficLog);
     const excess = Math.max(0, this.trafficLog.length + requests.length - limit);
     const existingIds = new Set();
-    const reservedIds = new Set();
+    // Retention can evict a pending row before its live completion arrives.
+    for (const identityKey of this._activeTrafficIdentities) {
+      const [id] = JSON.parse(identityKey);
+      existingIds.add(id);
+    }
     let framesToRemove = 0;
     for (const request of this.trafficLog) {
       existingIds.add(request.id);
-      reservedIds.add(request.id);
       if (request?.protocol === 'ws-frame' && framesToRemove < excess) {
         framesToRemove++;
       }
     }
+    const reservedIds = new Set(existingIds);
     for (const request of requests) {
       reservedIds.add(request.id);
       if (request?.protocol === 'ws-frame' && framesToRemove < excess) {
@@ -3342,8 +3353,30 @@ print(json.dumps({"providers": get_proxy_providers()}))
     return true;
   }
 
+  _expireDeletedTrafficIdentity(identityKey) {
+    if (!this._deletedTrafficIdentities.has(identityKey)) return;
+    this._deletedTrafficIdentities.set(
+      identityKey,
+      this._clearedPendingTrafficNow() + this.clearedPendingTrafficTtlMs
+    );
+    this._pruneDeletedTrafficIdentities();
+  }
+
   onTrafficEvent(data) {
+    const trafficLifecycleComplete = data._pending !== true &&
+      data._trafficLifecycleComplete !== false;
     if (this._shouldSuppressPausedTrafficEvent(data)) {
+      // Deleted and evicted rows can still own a live lifecycle during Pause.
+      if (trafficLifecycleComplete) {
+        const key = this._trafficIdentityKey(data.id, data.trafficLifecycleId);
+        this._activeTrafficIdentities.delete(key);
+        this._retainedTrafficGenerations.delete(key);
+        this._expireDeletedTrafficIdentity(key);
+        if (data._update || data._trafficLifecycleToken !== undefined) {
+          this._completePendingTrafficLifecycle(data.id, data._trafficLifecycleToken);
+          this._clearedPendingTrafficIds.delete(data.id);
+        }
+      }
       if (data._pending !== true) this._maybeAutoRotateProxyOnError(data);
       return false;
     }
@@ -3366,8 +3399,6 @@ print(json.dumps({"providers": get_proxy_providers()}))
 
     const trafficClearGeneration = data._trafficClearGeneration;
     const trafficLifecycleToken = data._trafficLifecycleToken;
-    const trafficLifecycleComplete = data._pending !== true &&
-      data._trafficLifecycleComplete !== false;
     const preservePendingTrafficLifecycle = data._preservePendingTrafficLifecycle === true;
     delete data._trafficClearGeneration;
     delete data._trafficLifecycleToken;
@@ -3387,13 +3418,7 @@ print(json.dumps({"providers": get_proxy_providers()}))
         trafficClearGeneration !== this._trafficClearGeneration &&
         !retainedAcrossClear) {
       this._activeTrafficIdentities.delete(trafficIdentityKey);
-      if (trafficLifecycleComplete && this._deletedTrafficIdentities.has(trafficIdentityKey)) {
-        this._deletedTrafficIdentities.set(
-          trafficIdentityKey,
-          this._clearedPendingTrafficNow() + this.clearedPendingTrafficTtlMs
-        );
-        this._pruneDeletedTrafficIdentities();
-      }
+      if (trafficLifecycleComplete) this._expireDeletedTrafficIdentity(trafficIdentityKey);
       if (data._update || trafficLifecycleToken !== undefined) {
         this._completePendingTrafficLifecycle(data.id, trafficLifecycleToken);
         this._clearedPendingTrafficIds.delete(data.id);
@@ -3413,13 +3438,7 @@ print(json.dumps({"providers": get_proxy_providers()}))
     const deletedOwnIdentity = this._deletedTrafficIdentities.has(deletedIdentityKey);
     if (deletedOwnIdentity ||
         (deletedParentIdentityKey && this._deletedTrafficIdentities.has(deletedParentIdentityKey))) {
-      if (deletedOwnIdentity && trafficLifecycleComplete) {
-        this._deletedTrafficIdentities.set(
-          deletedIdentityKey,
-          this._clearedPendingTrafficNow() + this.clearedPendingTrafficTtlMs
-        );
-        this._pruneDeletedTrafficIdentities();
-      }
+      if (deletedOwnIdentity && trafficLifecycleComplete) this._expireDeletedTrafficIdentity(deletedIdentityKey);
       delete data._update;
       delete data._mergeUpdate;
       this._completePendingTrafficLifecycle(data.id, trafficLifecycleToken);

@@ -86,6 +86,13 @@ export async function cleanupWindowsInstallation(dataDir, options = {}) {
     }
   }
 
+  // Android cleanup can require device access and interactive confirmation in FreeKit.
+  if (fileSystem.existsSync(path.join(resolvedDataDir, 'android-adb-global-proxy-recovery.json'))) {
+    const error = new Error('Android recovery is incomplete. Reconnect the affected devices and use Stop in FreeKit before retrying uninstall. Recovery data was preserved.');
+    error.code = 'ANDROID_RECOVERY_PENDING';
+    throw error;
+  }
+
   const removal = removeWindowsCaTrust(fingerprints, run);
   if (removal.remainingFingerprints.length > 0) {
     throw new AggregateError(
@@ -106,6 +113,6 @@ if (isMain) {
     await cleanupWindowsInstallation(process.argv[2]);
   } catch (error) {
     console.error(`[Uninstall] ${error.message}`);
-    process.exitCode = 1;
+    process.exitCode = error.code === 'ANDROID_RECOVERY_PENDING' ? 2 : 1;
   }
 }

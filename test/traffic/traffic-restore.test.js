@@ -21,6 +21,70 @@ function createApiServer() {
   }, null, null);
 }
 
+function deferredRenderer(query, selected = false) {
+  const api = createApiServer();
+  const full = {
+    id: 'large', trafficLifecycleId: 'live', method: 'GET', protocol: 'https',
+    path: '/' + 'x'.repeat(300) + '/suffix', responseBody: 'payload',
+    requestHeaders: { 'x-example': 'specific' }
+  };
+  const summary = api._summarizeTrafficForBroadcast(full);
+  const context = {
+    requests: [], selectedRequestId: selected ? full.id : null, selectedRequestLifecycleId: 'live',
+    captureStateSessionId: 'current', trafficDumpReady: false, trafficConnectionEpoch: 0,
+    document: { getElementById: id => id === 'searchInput' ? { value: query } : null },
+    API_BASE: '', activeMcpTrafficFilters: null, sortField: null,
+    hideTunnelRequests: false, filterSafeFonts: false, isWebSocketConnection: () => false,
+    wsConnectionKey: row => row.id, trimTrafficRows: rows => rows,
+    resolvePendingTrafficView: () => false, renderTraffic() {},
+    errors: [], shown: [], loads: 0,
+    toast: error => context.errors.push(error),
+    showDetail: row => context.shown.push(row),
+    async fetch() {
+      context.loads++;
+      return { ok: true, json: async () => ({ ...full, trafficGeneration: summary.trafficGeneration }) };
+    }
+  };
+  vm.createContext(context);
+  const section = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
+  vm.runInContext([
+    section('function normalizeTrafficLifecycleId(', 'function recordTrafficClearReplayPinOverride('),
+    section('function isTunnelRequest(', 'function showFilterHint('),
+    section('const deferredTrafficHydrations =', 'function selectBreakpointRequest(')
+  ].join('\n'), context);
+  context.beginTrafficDumpSync();
+  return { context, message: { sessionId: 'current', requests: [summary] } };
+}
+
+test('search resolves omitted and truncated fields without selecting a deferred row', async () => {
+  for (const query of ['body:payload', 'header:x-example=specific', 'path:suffix', 'specific']) {
+    const { context, message } = deferredRenderer(query);
+    context.applyTrafficDumpMessage(message);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(context.errors, []);
+    assert.equal(context.loads, 1, query);
+    assert.equal(context.filteredRequests[0]?.id, 'large', query);
+    assert.equal(context.selectedRequestId, null);
+  }
+});
+
+test('restored selections hydrate only after the complete dump is ready', async () => {
+  for (const chunked of [true, false]) {
+    const { context, message } = deferredRenderer('', true);
+    if (chunked) {
+      Object.assign(message, { dumpId: 'dump', chunkIndex: 0, chunkCount: 2 });
+      context.applyTrafficDumpMessage(message);
+      assert.equal(context.loads, 0);
+      Object.assign(message, { chunkIndex: 1, requests: [] });
+    }
+    context.applyTrafficDumpMessage(message);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(context.errors, []);
+    assert.equal(context.loads, 1);
+    assert.equal(context.shown[0]?.responseBody, 'payload');
+  }
+});
+
 test('WebSocket initialization requests the existing traffic log', () => {
   assert.match(app, /case 'init':[\s\S]*?type: 'get-traffic',[\s\S]*?limit: msg\.trafficLimit/);
 });

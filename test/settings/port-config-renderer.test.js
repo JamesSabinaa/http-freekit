@@ -230,7 +230,7 @@ test('a save invalidates an older range load with matching field snapshots', asy
   }]);
 });
 
-test('reconnect loads stay blocked until every overlapping save settles', async () => {
+test('reconnect loads stay blocked until overlapping saves settle, then reflect server write order', async () => {
   const firstSave = deferred();
   const secondSave = deferred();
   let getCount = 0;
@@ -238,7 +238,7 @@ test('reconnect loads stay blocked until every overlapping save settles', async 
   const renderer = createRenderer((_url, options = {}) => {
     if (options.method !== 'POST') {
       getCount++;
-      return Promise.resolve(rendererResponse({ proxyPort: 19000, minPort: 19000, maxPort: 19010 }));
+      return Promise.resolve(rendererResponse({ proxyPort: 19000, minPort: 19100, maxPort: 19110 }));
     }
     postCount++;
     return postCount === 1 ? firstSave.promise : secondSave.promise;
@@ -260,8 +260,9 @@ test('reconnect loads stay blocked until every overlapping save settles', async 
 
   firstSave.resolve(rendererResponse({ success: true, minPort: 19100, maxPort: 19110 }));
   await olderSaving;
-  assert.equal(renderer.elements.settingsMinPort.value, '19200');
-  assert.equal(renderer.elements.settingsMaxPort.value, '19210');
+  assert.equal(getCount, 1);
+  assert.equal(renderer.elements.settingsMinPort.value, '19100');
+  assert.equal(renderer.elements.settingsMaxPort.value, '19110');
   assert.deepEqual(renderer.toasts, [{
     message: 'Port range saved (takes effect on restart)',
     type: 'success'

@@ -68,7 +68,9 @@ function createHarness() {
     renderSendTabs: () => { state.tabRenders++; },
     saveSendTabState: () => state.savedTabs.push(context.sendApi.active()),
     switchPanel() {},
-    selectRequest() {}
+    selectRequest(id, toggle = true) {
+      state.selected = toggle && state.selected === id ? null : id;
+    }
   };
   vm.createContext(context);
   vm.runInContext(`
@@ -155,6 +157,9 @@ test('Send response still renders and saves when its initiating tab is active', 
   assert.equal(harness.state.bodyRenders.length, 1);
   assert.deepEqual(harness.state.savedTabs, ['tab-1']);
   assert.deepEqual(harness.state.loading, [true, false]);
+  harness.elements.sendViewInTraffic.onclick();
+  harness.elements.sendViewInTraffic.onclick();
+  assert.equal(harness.state.selected, 'traffic-a');
 });
 
 test('the Send completion summary is one atomic polite live region', () => {

@@ -110,6 +110,49 @@ test('registry snapshots still parse populated ProxyServer values with realistic
   });
 });
 
+test('Stop restores PAC and detection when WinINet consumes the temporary AutoDetect value', async t => {
+  const interceptor = new SystemProxyInterceptor({
+    dataDir: makeDataDir(t), ca: { systemTrustInstalled: true }
+  });
+  interceptor._isWindows = () => true;
+  interceptor._usesPerMachineProxyPolicy = () => false;
+  configureProcessIdentity(interceptor);
+  const machine = {
+    scope: 'machine', proxy: 'corp:8080', proxyBypass: '', autoConfigUrl: '', autoDetect: false
+  };
+  let winHttp = machine;
+  interceptor._readWinHttpSettings = () => ({ ...winHttp });
+  interceptor._setWinHttpSettings = next => { winHttp = next; };
+  const pac = 'https://corp.example.test/config.pac';
+  const values = new Map([['AutoConfigURL', 'REG_SZ ' + pac]]);
+  let detection = true;
+  interceptor._execRegistry = ([command, key, , name, , type, , value]) => {
+    if (command === 'add') return values.set(name, type + ' ' + value);
+    if (command === 'delete') return values.delete(name);
+    assert.equal(command, 'query');
+    if (key.endsWith('\\Connections')) {
+      return 'DefaultConnectionSettings REG_BINARY 4600000001000000' +
+        (detection ? '09000000' : '03000000') + '\r\n';
+    }
+    return [...Array.from(values, ([field, data]) => field + ' ' + data),
+      key + '\\Connections', ''].join('\r\n');
+  };
+  interceptor._notifyWinInet = () => {
+    if (values.has('AutoDetect')) detection = values.get('AutoDetect') === 'REG_DWORD 1';
+    values.delete('AutoDetect');
+  };
+
+  await interceptor.activate(8080);
+  assert.equal(detection, false);
+  assert.equal(values.has('AutoConfigURL'), false);
+  assert.equal(interceptor.previousSettings.autoDetect, true);
+  await interceptor.deactivate();
+  assert.equal(detection, true);
+  assert.equal(values.get('AutoConfigURL'), 'REG_SZ ' + pac);
+  assert.deepEqual(winHttp, machine);
+  assert.equal(await interceptor.needsDeactivation(), false);
+});
+
 test('activation disables WinINet automatic proxy discovery and Stop restores it exactly', async t => {
   const dataDir = makeDataDir(t);
   const previousSettings = {

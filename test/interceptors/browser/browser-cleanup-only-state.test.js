@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import test from 'node:test';
 
 import { BrowserInterceptor } from '../../../src/interceptors/browser-interceptor.js';
+import { ExistingBrowserInterceptor } from '../../../src/interceptors/existing-browser-interceptor.js';
 import { InterceptorManager } from '../../../src/interceptors/interceptor-manager.js';
 
 function fakeChild(pid) {
@@ -30,6 +31,8 @@ test('failed profile cleanup after browser exit is inactive, visible, and retrya
   t.mock.method(console, 'warn', () => {});
   const browser = new BrowserInterceptor('chrome', 'Chrome', 'chrome');
   const child = fakeChild(9317);
+  const events = [];
+  browser.onStatusChange = event => events.push(event);
   let cleanupAttempts = 0;
   browser.ca = { systemTrustInstalled: true };
   browser._platform = () => 'win32';
@@ -56,6 +59,7 @@ test('failed profile cleanup after browser exit is inactive, visible, and retrya
   await flushEvents();
 
   assert.equal(browser.cleanupPending, true);
+  assert.equal(events.at(-1).cleanupPending, true);
   assert.equal(await browser.isActive(), false);
   assert.deepEqual(browser.toJSON(), {
     id: 'chrome',
@@ -80,6 +84,40 @@ test('failed profile cleanup after browser exit is inactive, visible, and retrya
   assert.equal(browser.needsDeactivation(), false);
   assert.equal(browser.profileDir, null);
   assert.equal(browser.cleanupPending, false);
+  assert.equal(events.at(-1).cleanupPending, false);
+});
+
+test('Global Chrome reports failed journal removal after exit until Stop succeeds', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const browser = new ExistingBrowserInterceptor('existing-chrome', 'Global Chrome', 'chrome');
+  const events = [];
+  const child = fakeChild(9318);
+  browser.onStatusChange = event => events.push(event);
+  browser.ca = { systemTrustInstalled: true };
+  browser._findBrowserPath = () => '/test/chrome';
+  browser._isBrowserRunning = async () => false;
+  browser._spawn = () => {
+    queueMicrotask(() => child.emit('spawn'));
+    return child;
+  };
+  browser.startupConfirmationMs = 0;
+  browser.recoveryFile = 'mock-journal';
+  browser._captureLaunchedOwnership = async () => ({ pid: child.pid });
+  browser._persistOwnershipJournal = () => {};
+  browser._observeOwnedProcess = async () => ({ state: 'absent' });
+  browser._clearOwnership = () => { throw new Error('journal locked'); };
+  await browser.activate(8317);
+  child.exitCode = 0;
+  child.emit('exit', 0);
+  assert.equal(events.at(-1).active, false);
+  assert.equal(events.at(-1).cleanupPending, true);
+  assert.equal(await browser.isActive(), false);
+  assert.equal(browser.toJSON().cleanupPending, true);
+  browser.recoveryFile = null;
+  delete browser._clearOwnership;
+  await browser.deactivate();
+  assert.equal(events.at(-1).cleanupPending, false);
+  assert.equal(browser.needsDeactivation(), false);
 });
 
 test('cleanup-only state rejects direct Open and Focus before invoking browser helpers', async () => {

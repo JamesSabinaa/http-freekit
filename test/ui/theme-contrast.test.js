@@ -70,6 +70,22 @@ test('High Contrast gives white input and highlight surfaces an effective black 
   assert.match(styles, /\.filter-hint-item:hover\s*\{[\s\S]*?color:\s*var\(--highlight-text-color\);/);
 });
 
+test('breakpoint values and interceptor panels use readable text on input backgrounds', () => {
+  for (const [panel, text = panel] of [
+    ['.breakpoint-edit-value'],
+    ['.intercept-card-config .config-code-block'],
+    ['.android-device-item', '.android-device-model'],
+    ['.jvm-process-item', '.jvm-process-name']
+  ]) {
+    assert.match(block(panel), /background:\s*var\(--bg-input\);/);
+    assert.match(block(text), /color:\s*var\(--input-text-color\);/);
+    for (const selector of [':root', '[data-theme="light"]', '[data-theme="high-contrast"]']) {
+      const palette = block(selector);
+      assertNormalTextContrast(variable(palette, 'input-text-color'), variable(palette, 'bg-input'), text);
+    }
+  }
+});
+
 test('response summary labels and values remain readable on each built-in theme', () => {
   const declarations = css => Object.fromEntries([...css.matchAll(/([\w-]+):\s*([^;]+);/g)]
     .map(([, name, value]) => [name, value.trim()]));

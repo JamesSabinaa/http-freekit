@@ -237,7 +237,7 @@
                   </datalist>
                   <i class="ph ph-caret-down" style="font-size:12px;position:absolute;top:50%;right:8px;transform:translateY(-50%);pointer-events:none;opacity:0.5;"></i>
                 </div>
-                <input type="url" id="sendUrl" aria-label="Request URL" spellcheck="false" placeholder="https://example.com/hello?name=world or paste a cURL command" style="background:var(--bg-input);border:none;color:var(--text-main);padding:10px 14px;font-family:var(--font-mono);font-size:14px;" oninput="scheduleSendExportUpdate()" onkeydown="if(event.ctrlKey && event.key==='Enter') sendRequest();" onfocus="prepopulateSendUrl(this)">
+                <input type="url" id="sendUrl" aria-label="Request URL" spellcheck="false" placeholder="https://example.com/hello?name=world or paste a cURL command" style="background:var(--bg-input);border:none;color:var(--text-main);padding:10px 14px;font-family:var(--font-mono);font-size:14px;" oninput="scheduleSendExportUpdate()" onfocus="prepopulateSendUrl(this)">
                 <button class="btn btn-primary" onclick="sendRequest()" id="sendBtn" style="border-radius:0;padding:10px 18px;" title="Send this request (Ctrl+Enter)" aria-label="Send request">
                   <i id="sendBtnArrow" class="ph ph-arrow-right" style="font-size:16px;"></i>
                   <i id="sendBtnSpinner" class="ph ph-circle-notch" style="font-size:16px;display:none;animation:spin 1s linear infinite;"></i>
@@ -452,7 +452,7 @@
     <label class="settings-label" for="http2Mode">HTTP/2 Support</label>
     <select id="http2Mode" onchange="saveHttp2Config()" style="background:var(--bg-input);border:1px solid var(--text-input-border);border-radius:4px;color:var(--text-main);padding:6px 10px;font-size:12px;cursor:pointer;">
       <option value="all">Enabled for all clients</option>
-      <option value="h2-only">Enabled only for HTTP/2-only clients</option>
+      <option value="h2-only">Require HTTP/2 (reject HTTP/1.1)</option>
       <option value="disabled">Disabled for all clients</option>
     </select>
   </div>

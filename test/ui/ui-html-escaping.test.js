@@ -601,7 +601,7 @@ test('persisted matcher, action, and pre-step text round-trips through editor fi
     assert.doesNotMatch(renderer, /value="' \+ esc\(/);
   }
   assert.match(matcherRenderer, /<textarea[^\n]*' \+ esc\(matcher\.value \|\| ''\) \+ '<\/textarea>/);
-  assert.match(actionRenderer, /<textarea[^\n]*' \+ esc\(action\.body \|\| ''\) \+ '<\/textarea>/);
+  assert.match(textareaBody, /&amp; &lt;textarea&gt;/);
 });
 
 test('mock rule details preserve numeric-zero header values', () => {

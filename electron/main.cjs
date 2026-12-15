@@ -762,7 +762,9 @@ if (hasSingleInstanceLock) app.whenReady().then(async () => {
 
     const startupDeepLink = findDeepLinkArg(process.argv);
     const launchedFromDeepLink = !!startupDeepLink || pendingDeepLinks.length > 0;
-    createWindow({ showOnReady: !launchedFromDeepLink });
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow({ showOnReady: !launchedFromDeepLink });
+    }
     reportProtocolRegistrationFailure(protocolRegistration);
     if (startupDeepLink) {
       handleDeepLink(startupDeepLink, { revealWindowOnFailure: launchedFromDeepLink });
@@ -793,7 +795,8 @@ if (hasSingleInstanceLock) app.on('window-all-closed', () => {
 });
 
 if (hasSingleInstanceLock) app.on('activate', () => {
-  if (!apiPort) return;
+  // Port allocation precedes readiness. Startup owns the first window until then.
+  if (!serverReady || isShuttingDown) return;
   if (!mainWindow || mainWindow.isDestroyed()) {
     createWindow();
   } else {

@@ -18,6 +18,20 @@ function between(startText, endText) {
   return appSource.slice(start, end);
 }
 
+test('fallback line numbers keep multiline highlighting inside independent rows', () => {
+  const context = {};
+  vm.runInNewContext(between('function wrapWithLineNumbers(', 'function escapeHtmlAttribute('), context);
+  const row = value => '<span class="body-line">' + value + '</span>';
+  const comment = '<span style="color:red">';
+  const highlighted = comment + '/* first\n\nsecond */</span>\nconst x=1;';
+  assert.equal(context.wrapWithLineNumbers(highlighted),
+    row(comment + '/* first</span>') + row(comment + ' </span>') +
+    row(comment + 'second */</span>') + row('const x=1;'));
+  assert.equal(context.wrapWithLineNumbers('<span>' + comment + 'a\nb</span>c\nd</span>'),
+    row('<span>' + comment + 'a</span></span>') + row('<span>' + comment + 'b</span>c</span>') +
+    row('<span>d</span>'));
+});
+
 function createMonacoReadyHarness(overrides = {}) {
   const warnings = [];
   const context = {

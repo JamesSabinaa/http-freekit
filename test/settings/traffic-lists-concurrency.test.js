@@ -505,14 +505,20 @@ for (const order of [['older', 'newer'], ['newer', 'older']]) {
   });
 }
 
-test('latest overlapping save can clean state and an older late success cannot roll it back', async () => {
+for (const persisted of ['first', 'second']) {
+test(`overlapping traffic lists saves reconcile the ${persisted} snapshot persisted last`, async () => {
   const renderer = createRenderer();
   renderer.context.testRenderTrafficListsEditor();
   const older = deferred();
   const newer = deferred();
   const requestBodies = [];
   let requestCount = 0;
+  let reads = 0;
   renderer.context.fetch = async (_url, options) => {
+    if (!options) {
+      reads++;
+      return response(persisted === 'first' ? requestBodies[0].lists : confirmedLatest);
+    }
     requestBodies.push(JSON.parse(options.body));
     return (++requestCount === 1 ? older : newer).promise;
   };
@@ -533,10 +539,14 @@ test('latest overlapping save can clean state and an older late success cannot r
 
   older.resolve(response(requestBodies[0].lists));
   await olderSave;
-  assert.equal(renderer.state().lists[1].name, 'Canonical second snapshot');
+  const expected = persisted === 'first' ? 'First snapshot' : 'Canonical second snapshot';
+  assert.equal(reads, 1);
+  assert.equal(renderer.state().lists[1].name, expected);
+  assert.equal(JSON.parse(renderer.filterSnapshots.at(-1))[1].name, expected);
   assert.equal(renderer.state().dirty, false);
   assert.deepEqual(renderer.toasts, [{ message: 'Traffic lists saved', type: 'success' }]);
 });
+}
 
 test('latest failed save remains dirty after an older late success', async () => {
   const renderer = createRenderer();

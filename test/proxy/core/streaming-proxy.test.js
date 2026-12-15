@@ -165,6 +165,50 @@ test('plain HTTP responses reach the client before the origin ends them', async 
   assert.equal(Buffer.concat(chunks).toString(), 'data: first\n\ndata: last\n\n');
 });
 
+test('HTTP/1 forwards GET and DELETE bodies after removing the original framing', async t => {
+  const origin = http.createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    response.end(JSON.stringify({
+      method: request.method,
+      body: Buffer.concat(chunks).toString(),
+      edited: request.headers['x-edited']
+    }));
+  });
+  const destroySockets = trackSockets(origin);
+  const port = await listen(origin);
+  const proxy = new ProxyServer(null, { port: 0 });
+  await proxy.start();
+  t.after(async () => {
+    await proxy.stop();
+    await close(origin, destroySockets);
+  });
+
+  for (const [method, rewrite] of [['GET', false], ['DELETE', false], ['GET', true]]) {
+    if (rewrite) {
+      proxy.mockRules = [{
+        enabled: true, matchers: [],
+        action: { type: 'transform-request', headersMode: 'replace', headers: { 'x-edited': 'yes' } }
+      }];
+    }
+    const request = http.request({
+      hostname: '127.0.0.1', port: proxy.server.address().port,
+      method, path: `http://127.0.0.1:${port}/upload`, agent: false,
+      headers: rewrite ? { 'content-length': '3' } : { 'transfer-encoding': 'chunked' }
+    });
+    const responseReady = once(request, 'response');
+    request.write('a');
+    request.end('bc');
+    const [response] = await responseReady;
+    assert.equal(response.statusCode, 200);
+    const chunks = [];
+    for await (const chunk of response) chunks.push(chunk);
+    assert.deepEqual(JSON.parse(Buffer.concat(chunks)), {
+      method, body: 'abc', ...(rewrite ? { edited: 'yes' } : {})
+    });
+  }
+});
+
 test('plain HTTP uploads reach the origin before the client ends them', async t => {
   const firstOriginChunk = deferred();
   const pendingSeen = deferred();

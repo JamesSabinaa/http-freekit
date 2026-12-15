@@ -15,6 +15,12 @@ const restoreEnd = startupSource.indexOf('// 5. Initialize API Server', restoreS
 assert.ok(restoreStart >= 0 && restoreEnd > restoreStart, 'startup proxy restore block must exist');
 const startupRestoreSource = startupSource.slice(restoreStart, restoreEnd);
 
+test('the h2-only setting warns that HTTP/1.1 connections are rejected', () => {
+  const html = fs.readFileSync(new URL('../../src/ui/index.html', import.meta.url), 'utf8');
+  const label = html.match(/<option value="h2-only">([^<]+)<\/option>/)?.[1];
+  assert.match(label, /require HTTP\/2.*reject HTTP\/1\.1/i);
+});
+
 test('runtime HTTP/2 configuration rejects unsupported modes without changing state', t => {
   t.mock.method(console, 'log', () => {});
   const proxy = new ProxyServer(null);

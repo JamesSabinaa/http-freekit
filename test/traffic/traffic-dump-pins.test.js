@@ -64,13 +64,10 @@ function createUpdateHarness(currentRequests, selectedRequestId, selectedRequest
     selectedRequestId,
     selectedRequestLifecycleId,
     applyFilter: () => { filterCalls++; },
-    document: {
-      getElementById(id) {
-        if (id === 'detailPanel') return detailPanel;
-        return null;
-      }
-    },
-    renderDetailCards: request => { rendered.push(request); }
+    showDetail(request) {
+      detailPanel._request = request;
+      rendered.push(request);
+    }
   };
   vm.createContext(context);
   vm.runInContext(`

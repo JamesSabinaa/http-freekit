@@ -55,13 +55,13 @@ function createHarness() {
     };
   `, context);
   return {
-    decode(body, encoding = 'gzip', contentType = 'application/grpc') {
+    decode(body, encoding = 'gzip', contentType = 'application/grpc', section = 'response') {
       return context.grpcApi.decode(body, {
-        section: 'response',
+        section,
         contentType,
         request: {
-          responseBodyEncoding: 'base64',
-          responseHeaders: { 'grpc-encoding': encoding, 'connect-content-encoding': encoding }
+          [section + 'BodyEncoding']: 'base64',
+          [section + 'Headers']: { 'grpc-encoding': encoding, 'connect-content-encoding': encoding }
         }
       });
     },
@@ -69,7 +69,19 @@ function createHarness() {
   };
 }
 
-test('binary gRPC-Web decodes data followed by plain or compressed trailers', () => {
+test('gRPC-Web text decodes raw and captured requests, including padded chunks within a frame', () => {
+  const harness = createHarness();
+  const data = Buffer.from([0, 0, 0, 0, 3, 8, 150, 1]);
+  const text = data.subarray(0, 1).toString('base64') + '\r\n' + data.subarray(1).toString('base64');
+  for (const body of [text, 'data:application/grpc-web-text;base64,' + Buffer.from(text).toString('base64')]) {
+    const output = harness.decode(body, 'identity', 'application/grpc-web-text', 'request');
+    assert.match(output, /message 1:/);
+    assert.match(output, /150/);
+  }
+  assert.match(harness.decode('%%%!', 'identity', 'application/grpc-web-text+proto'), /Invalid base64/);
+});
+
+test('binary and text gRPC-Web decode data followed by plain or compressed trailers', () => {
   const frame = (flags, bytes) => {
     const header = Buffer.alloc(5);
     header[0] = flags;
@@ -83,8 +95,14 @@ test('binary gRPC-Web decodes data followed by plain or compressed trailers', ()
     const compressed = encoding !== 'identity';
     const payload = encoding === 'gzip' ? Buffer.from(pako.gzip(trailers))
       : encoding === 'deflate' ? Buffer.from(pako.deflate(trailers)) : trailers;
-    const wire = 'data:application/grpc-web+proto;base64,' + Buffer.concat([data, frame(compressed ? 0x81 : 0x80, payload)]).toString('base64');
+    const trailerFrame = frame(compressed ? 0x81 : 0x80, payload);
+    const base64 = Buffer.concat([data, trailerFrame]).toString('base64');
+    const wire = 'data:application/grpc-web+proto;base64,' + base64;
     const output = harness.decode(wire, encoding, 'application/grpc-web+proto');
+    for (const text of [base64, data.toString('base64') + trailerFrame.toString('base64')]) {
+      const capture = 'data:application/grpc-web-text+proto;base64,' + Buffer.from(text).toString('base64');
+      assert.equal(harness.decode(capture, encoding, 'application/grpc-web-text+proto; charset=utf-8'), output);
+    }
     assert.match(output, /150/);
     assert.match(output, /trailers:/);
     assert.match(output, /grpc-status: 0/);

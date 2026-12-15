@@ -1019,6 +1019,8 @@ export class BrowserInterceptor {
       type: this.browserType,
       active: this.active,
       pid: this.process?.pid || recoveredPid,
+      focusable: this.active && this.canFocus(),
+      cleanupPending: this.cleanupPending,
       reason,
       ...extra
     });

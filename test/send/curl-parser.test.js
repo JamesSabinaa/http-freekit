@@ -73,6 +73,21 @@ test('unpreservable ANSI-C pastes leave the complete request intact', () => {
   assert.equal(harness.toasts[0].type, 'success');
 });
 
+test('cURL combines literal cookie options and omits empty convenience headers', () => {
+  for (const [options, expected] of [
+    ["-b 'a=1' -b 'b=2'", { Cookie: 'a=1; b=2' }],
+    ["-b '' --cookie=a=1 -b '' -bb=2", { Cookie: 'a=1; b=2' }],
+    ["-b '' -A ''", {}],
+    ["-A first --user-agent='' --cookie=''", {}],
+    ["-A '' -A last", { 'User-Agent': 'last' }],
+    ["-H 'User-Agent;' -A '' -H 'Cookie;' -b ''", { 'User-Agent': '', Cookie: '' }]
+  ]) {
+    const result = parseCurlCommand(`curl https://example.test ${options}`);
+    assert.equal(result.error, undefined, options);
+    assert.deepEqual(plain(result.headers), expected, options);
+  }
+});
+
 test('explicit cURL headers override special options regardless of order', () => {
   for (const [name, short, long, value] of [
     ['User-Agent', '-A', '--user-agent', 'automatic'],
@@ -310,7 +325,7 @@ test('supported cURL options accept attached short and equals-style long values'
     'X-Short': 'one',
     'X-Long': 'two',
     'User-Agent': 'long-agent',
-    Cookie: 'session=long',
+    Cookie: 'session=short; session=long',
     Authorization: 'Basic ' + Buffer.from('long:secret').toString('base64'),
     'Content-Type': 'application/x-www-form-urlencoded'
   });

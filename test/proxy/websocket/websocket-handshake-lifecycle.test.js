@@ -75,6 +75,44 @@ async function openUpgrade(proxyPort, originPort) {
   };
 }
 
+test('a declined upgrade tells a keep-alive client to reconnect for the next request', { timeout: 10000 }, async t => {
+  const origin = http.createServer((req, res) => {
+    res.setHeader('cOnNeCtIoN', 'keep-alive');
+    res.setHeader('Keep-Alive', 'timeout=5');
+    res.end(req.url);
+  });
+  const originPort = await listen(origin);
+  const proxy = new ProxyServer(null, { port: 0 });
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  t.after(async () => {
+    agent.destroy();
+    await proxy.stop();
+    await close(origin);
+  });
+  await proxy.start();
+
+  async function get(path, headers) {
+    const request = http.get({
+      host: '127.0.0.1', port: proxy.server.address().port, agent,
+      path: `http://127.0.0.1:${originPort}${path}`, headers
+    });
+    const [response] = await once(request, 'response');
+    let body = '';
+    for await (const chunk of response) body += chunk;
+    assert.equal(response.statusCode, 200);
+    assert.equal(body, path);
+    return response.headersDistinct;
+  }
+
+  const headers = await get('/socket', {
+    Connection: 'Upgrade', Upgrade: 'websocket',
+    'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version': '13'
+  });
+  assert.deepEqual(headers.connection, ['close']);
+  assert.equal(headers['keep-alive'], undefined);
+  await get('/next');
+});
+
 test('a rejected WebSocket handshake completes its pending traffic parent', async t => {
   const origin = http.createServer((_req, res) => {
     res.writeHead(401, {

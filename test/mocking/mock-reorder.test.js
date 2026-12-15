@@ -125,6 +125,31 @@ test('failed child reorders restore their sibling order when reload also fails',
   assert.match(harness.toasts[0].message, /Previous order restored/);
 });
 
+test('new drafts cannot be dragged or targeted and stay out of saved rule order', async () => {
+  const harness = createHarness(async () => jsonResponse({
+    success: true, rules: [serverRules[1], serverRules[0], serverRules[2]]
+  }));
+  vm.runInContext(`
+    const draft = { id: 'draft', title: 'New rule' };
+    mockRules.push(draft);
+    mockNewDraftIds.add(draft.id);
+    mockDraftRules.set(draft.id, draft);
+  `, harness.context);
+  let blocked = false;
+  harness.context.mockDragStart({ preventDefault() { blocked = true; } }, 'draft');
+  assert.equal(blocked, true);
+  for (const [source, target] of [['draft', 'a'], ['a', 'draft']]) {
+    harness.context.beginMockDrag(source);
+    await harness.context.dropMockRule(target);
+    assert.deepEqual(ruleIds(harness), ['a', 'b', 'c', 'draft']);
+    assert.equal(harness.requests.length, 0);
+  }
+  harness.context.beginMockDrag('b');
+  await harness.context.dropMockRule('a');
+  assert.deepEqual(harness.requests[0].body.ids, ['b', 'a', 'c']);
+  assert.deepEqual(ruleIds(harness), ['b', 'a', 'c', 'draft']);
+});
+
 test('successful mock reorder stays optimistic and preserves local drafts', async () => {
   const harness = createHarness(async (_url, options) => {
     assert.equal(options.method, 'POST');

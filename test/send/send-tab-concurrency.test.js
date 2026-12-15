@@ -10,7 +10,7 @@ const corruptionEnd = source.indexOf('function capturedConnectionHeaderNames(', 
 const helpersStart = source.indexOf('function cloneSendFormFields');
 const helpersEnd = source.indexOf('function inferCurlSendBodyFormat', helpersStart);
 const switchStart = source.indexOf('function switchSendTab(', helpersEnd);
-const switchEnd = source.indexOf('function addSendTab(', switchStart);
+const switchEnd = source.indexOf('function initializeSendTabs(', switchStart);
 assert.ok(corruptionStart >= 0 && corruptionEnd > corruptionStart);
 assert.ok(helpersStart >= 0 && helpersEnd > helpersStart);
 assert.ok(switchStart >= 0 && switchEnd > switchStart);
@@ -127,6 +127,8 @@ function createRenderer(storage, locks, uuidPrefix) {
       },
       setTabs(tabs, active) { sendTabs = tabs; activeSendTab = active; },
       switch: switchSendTab,
+      add: addSendTab,
+      close: closeSendTab,
       tabs: () => sendTabs,
       active: () => activeSendTab,
       pending: () => pendingSendTabJournals.size,
@@ -226,6 +228,40 @@ async function restore(renderer) {
   renderer.api.restore();
   await renderer.api.settled();
   renderer.api.load();
+}
+
+for (const action of ['close', 'save']) {
+  test(`first-run windows preserve a dirty request on remote ${action}`, async () => {
+    const storage = createStorage();
+    const locks = createLockManager();
+    const local = createRenderer(storage, locks, '11111111');
+    const remote = createRenderer(storage, locks, '22222222');
+    await restore(local);
+    await restore(remote);
+    const original = remote.api.active();
+    local.setEditor({ url: 'https://local.test', nextBody: 'local draft' });
+    if (action === 'close') remote.api.close(original);
+    else {
+      remote.setEditor({ url: 'https://remote.test', nextBody: 'remote request' });
+      remote.api.add();
+    }
+    await remote.api.settled();
+    local.api.handleStorage({ key: WORKSPACE_KEY, storageArea: storage });
+    await local.api.settled();
+    assert.deepEqual(local.editor(), { method: 'GET', url: 'https://local.test', body: 'local draft' });
+    assert.notEqual(local.api.active(), original);
+    assert.ok(local.api.toasts().some(toast => toast.type === 'warning'));
+    local.api.add();
+    await local.api.settled();
+    const tabs = storedTabs(storage);
+    assert.equal(tabs.find(tab => tab.url === 'https://local.test')?.body, 'local draft');
+    const saved = tabs.find(tab => tab.id === original);
+    if (action === 'close') assert.equal(saved, undefined);
+    else {
+      assert.equal(saved.url, 'https://remote.test');
+      assert.equal(saved.body, 'remote request');
+    }
+  });
 }
 
 test('legacy tabs migrate once to the isolated v3 workspace', async () => {

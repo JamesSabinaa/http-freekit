@@ -79,6 +79,41 @@ test('expanded card inventory cannot undo a newer live status for another interc
   assert.equal(harness.state().expandedInterceptorId, 'terminal');
 });
 
+test('activation inventory refresh cannot overwrite newer external browser status', async () => {
+  for (const id of ['jvm', 'android-adb']) {
+    const inventory = deferred();
+    const { context } = createHarness(() => inventory.promise);
+    vm.runInContext(`
+      expandedInterceptorId = '${id}';
+      allInterceptors = [{ id: 'chrome', active: false, focusable: false }];
+    `, context);
+    const pending = context.refreshInterceptorInventory(context.beginInterceptorOperation(id));
+    context.handleInterceptorStatusEvent({ id: 'chrome', active: true, focusable: true });
+    inventory.resolve(response({ interceptors: [{ id: 'chrome', active: false, focusable: false }] }));
+    await pending;
+    assert.equal(vm.runInContext('allInterceptors[0].active && allInterceptors[0].focusable', context), true);
+  }
+});
+
+test('browser status events set and clear cleanup state without a list reload', () => {
+  const { context } = createHarness();
+  vm.runInContext("allInterceptors = [{ id: 'chrome', active: true }]", context);
+  for (const cleanupPending of [true, false]) {
+    context.handleInterceptorStatusEvent({ id: 'chrome', active: false, cleanupPending });
+    assert.equal(vm.runInContext('allInterceptors[0].cleanupPending', context), cleanupPending);
+  }
+});
+
+test('exiting an expanded Electron source redraws connected sources before collapse', () => {
+  const { context } = createHarness();
+  vm.runInContext(`expandedInterceptorId = 'electron'; allInterceptors = [{ id: 'electron', active: true }]`, context);
+  let connected;
+  context.renderConnectedSources = list => { connected = list.filter(item => item.active); };
+  context.handleInterceptorStatusEvent({ id: 'electron', active: false });
+  assert.equal(connected.length, 0);
+  assert.equal(vm.runInContext('expandedInterceptorId', context), null);
+});
+
 test('older card success and failure responses cannot replace a newer selection', async () => {
   for (const olderResult of ['success', 'failure']) {
     const android = deferred();
