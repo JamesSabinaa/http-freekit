@@ -46,15 +46,14 @@ Every pass includes the same source inventory: **16 proxy modules; 8 UI JavaScri
 - Syntax checks passed for all **89** tracked application/build JavaScript and CommonJS files. All **131** literal relative imports resolved; all **13** preload invocation channels had matching main-process handlers. Package/lock root dependencies and packaged PNG/ICO dimensions were consistent.
 - Focused probes described below exercise gaps not covered by the passing regression suite. Existing tests passing does not invalidate these reproductions.
 
-## BUG-001 — Unhandled downstream protocol errors terminate the server
+## BUG-001 — A malformed WebSocket upgrade target terminates the server
 
 - **Severity:** High.
-- **Location:** `src/proxy/proxy-server.js:4401`, `6901`, `7036`–`7052`, `7611`–`7615`; temporary body-completion listener near `1100`.
+- **Location:** `src/proxy/proxy-server.js:4427` (`_handleHttpUpgrade` at `cc004c7`).
 - **Trigger:** Send an HTTP/1 WebSocket upgrade through an intercepted HTTPS connection with request target `http://[` (for example, `GET http://[ HTTP/1.1`, a valid Host header, `Connection: Upgrade`, and `Upgrade: websocket`).
 - **Actual:** The initial URL parser throws, then the catch block invokes a second `new URL(...)` without guarding its failure. The exception escapes the upgrade event listener and terminates the process with `ERR_INVALID_URL`, disconnecting unrelated sessions.
 - **Expected:** Reject the malformed target on that connection and keep the proxy running.
-- **Evidence:** An isolated probe using Node's HTTP parser and the actual upgrade handler reproduced the uncaught exception at line 4401.
-- **Related HTTP/2 failure:** The fast streaming path returns before installing the permanent stream error listener. After a GET request body ends, the temporary listener is removed. A client stream reset with `NGHTTP2_INTERNAL_ERROR` while the upstream response is pending then emits an unhandled `ERR_HTTP2_STREAM_ERROR` and terminates the process. An isolated real HTTP/2 stream probe reproduced this. Both failures need connection/stream-scoped error handling on every dispatch path; they are grouped as one process-stability bug.
+- **Evidence:** An isolated probe using Node's HTTP parser and the actual upgrade handler reproduced the uncaught exception at line 4401 of the audit baseline.
 
 ## BUG-002 — Multiline syntax highlighting corrupts fallback body rows
 
